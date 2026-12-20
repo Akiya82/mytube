@@ -802,8 +802,6 @@ with `docker rmi mytube-check-api mytube-check-worker`.
 
 ## Upgrading
 
-The [Phase 7 acceptance record](docs/experiments/14-phase-7-owner-acceptance.md#проверки-кандидата) includes the staged rollback results.
-
 Before updating to protocol 4, stop submissions from the web, CLI and
 automation. Leave both consumers and the worker report routes running until
 this query returns zero rows:
