@@ -887,3 +887,22 @@ def test_a_60_fps_source_is_encoded_at_the_level_that_holds_it(monkeypatch, tmp_
 
     assert cmd[cmd.index("-level") + 1] == "4.2"
     assert client.failed_calls == []
+
+
+def test_explicit_multichannel_aac_rejects_a_noncanonical_result(monkeypatch, tmp_path):
+    source = _probe_json()
+    next(
+        stream for stream in source["streams"] if stream["codec_type"] == "audio"
+    ).update(channels=6, channel_layout="5.1(side)", profile="LC")
+    uploads = []
+    cmd, client = _run_one_job(
+        monkeypatch,
+        tmp_path,
+        _job(audio_mode="aac"),
+        source,
+        output_probe_json=_output_probe_json(),
+        upload_file=lambda *args: uploads.append(args),
+    )
+    assert cmd and "aformat=channel_layouts=5.1" in cmd
+    assert not uploads
+    assert client.failed_calls == ["failed.reason.unknown"]

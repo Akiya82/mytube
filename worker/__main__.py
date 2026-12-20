@@ -99,6 +99,7 @@ _ALLOWED_FAILURE_REASONS = frozenset(
     {
         "failed.reason.gpu_out_of_memory",
         "failed.reason.probe_mismatch",
+        "failed.reason.audio_copy_incompatible",
         "failed.reason.protocol_mismatch",
         "failed.reason.unreadable_source",
         "failed.reason.disk_full",
@@ -148,6 +149,8 @@ def _reason_key_for(exc: Exception) -> str:
     """Map a failure to one of the service's allowed catalog keys -- a
     raw tool message must never reach a report.
     """
+    if isinstance(exc, compat.AudioCopyRefused):
+        return "failed.reason.audio_copy_incompatible"
     if isinstance(exc, _InsufficientSpaceError):
         return "failed.reason.disk_full"
     if isinstance(
@@ -375,11 +378,9 @@ async def _process_job(
                 selected_audio_index=None,
                 filename=Path(job["source_path"]).name,
             )
-            selected_audio_channels = (
-                await asyncio.to_thread(
-                    compat.external_audio_track, external_audio_source
-                )
-            ).channels
+            selected_track = await asyncio.to_thread(
+                compat.external_audio_track, external_audio_source
+            )
         else:
             verdict = compat.analyze(
                 probe_json,
@@ -394,7 +395,8 @@ async def _process_job(
                 raise _ProbeMismatchError(
                     f"audio stream {job['audio_stream_index']} is no longer present"
                 )
-            selected_audio_channels = selected_track.channels
+        mode = job.get("audio_mode")
+        audio_plan = compat.plan_audio(mode, selected_track) if mode else None
 
         # The layout is the operator's own choice, carried in the job --
         # not re-detected here. It was already confirmed against the file
@@ -430,11 +432,11 @@ async def _process_job(
             if source_codec in transcode.NVDEC_SUPPORTED_CODECS
             else None,
             audio_stream_index=job["audio_stream_index"],
-            audio_channels=selected_audio_channels,
+            audio_channels=selected_track.channels,
             reencode_audio=(
-                True
-                if external_audio_source is not None
-                else verdict.audio_needs_reencode
+                audio_plan.reencode
+                if audio_plan is not None
+                else external_audio_source is not None or verdict.audio_needs_reencode
             ),
             stereo_layout=stereo_layout,
             fps=verdict.fps,
@@ -511,6 +513,7 @@ async def _process_job(
             destination,
             plan=plan,
             subtitle=subtitle,
+            audio_plan=audio_plan,
             external_audio=str(external_audio_source)
             if external_audio_source
             else None,
@@ -588,7 +591,12 @@ async def _process_job(
         # `audio_tracks` finds is it; `Verdict` itself carries the
         # reconciled codec/rate/layout but not the language/title tags,
         # which live on the track, not the format block.
-        output_audio_track = next(iter(output_verdict.tracks), None)
+        try:
+            output_audio_track = compat.verify_audio_output(
+                audio_plan, selected_track, output_verdict.tracks
+            )
+        except ProbeError as exc:
+            raise _OutputVerificationError(str(exc)) from exc
         # Stat'ed here, before the scratch directory is removed in the
         # `finally` below -- this is the size of what was actually
         # uploaded, not a guess from the source.
@@ -682,16 +690,14 @@ async def _process_job(
                     video_profile=output_verdict.video_profile,
                     video_level=output_verdict.video_level,
                     pix_fmt=output_verdict.pix_fmt,
-                    audio_codec=output_verdict.audio_codec,
-                    audio_sample_rate=output_verdict.audio_sample_rate,
-                    audio_channel_layout=output_verdict.audio_channel_layout,
-                    audio_language=(
-                        output_audio_track.language if output_audio_track else None
-                    ),
+                    audio_codec=output_audio_track.codec,
+                    audio_sample_rate=output_audio_track.sample_rate,
+                    audio_channel_layout=output_audio_track.channel_layout,
+                    audio_language=output_audio_track.language
+                    or (selected_track.language if audio_plan is not None else None),
                     audio_title=output_audio_track.title
-                    if output_audio_track
-                    else None,
-                    audio_reencoded=verdict.audio_needs_reencode,
+                    or (selected_track.title if audio_plan is not None else None),
+                    audio_reencoded=plan.reencode_audio,
                     poster_key=poster_key,
                     realtime_factor=realtime_factor,
                 )

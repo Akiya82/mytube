@@ -224,6 +224,8 @@ def _reason_key_for(exc: Exception) -> str:
     did not finish sends them to look at storage for a file that never
     reached it.
     """
+    if isinstance(exc, compat.AudioCopyRefused):
+        return "failed.reason.audio_copy_incompatible"
     if isinstance(exc, _InsufficientSpaceError):
         return "reason.storage_full"
     if isinstance(exc, (ProbeError, OSError, ShareEscape)):
@@ -267,6 +269,7 @@ class AddJob:
     channels: int
     external_audio_rel_path: str | None = None
     make_default_when_ready: bool = False
+    audio_mode: compat.AudioMode | None = None
 
     @classmethod
     def from_row(cls, job_row: asyncpg.Record, edition_row: asyncpg.Record) -> "AddJob":
@@ -281,6 +284,7 @@ class AddJob:
             channels=edition_row["audio_channels"],
             external_audio_rel_path=job_row["external_audio_path"],
             make_default_when_ready=job_row["make_default_when_ready"],
+            audio_mode=job_row.get("audio_mode"),
         )
 
 
@@ -458,11 +462,40 @@ async def process_add(pool: asyncpg.Pool, job: AddJob) -> None:
             moov_first=moov_first,
         )
 
-        # A dub has to be muxed in by ffmpeg -- the as-is upload-the-source
-        # fast path never runs a command at all, so it cannot carry one
-        # in (the video stream itself is never touched either way).
-        effective_already_correct = (
-            verdict.already_correct and external_audio_source is None
+        selected_track = next(
+            (
+                track
+                for track in verdict.tracks
+                if track.index == job.audio_stream_index
+            ),
+            None,
+        )
+        external_track = (
+            await asyncio.to_thread(compat.external_audio_track, external_audio_source)
+            if external_audio_source is not None
+            else None
+        )
+        source_track = external_track or selected_track
+        audio_plan = None
+        if job.audio_mode is not None:
+            if source_track is None:
+                raise ProbeError("selected audio track is missing")
+            audio_plan = compat.plan_audio(job.audio_mode, source_track)
+            effective_already_correct = (
+                not audio_plan.reencode
+                and external_track is None
+                and compat.can_upload_audio_copy(
+                    probe_json, source_track.index, moov_first=moov_first
+                )
+            )
+        else:
+            effective_already_correct = (
+                verdict.already_correct and external_track is None
+            )
+        reencoded = (
+            audio_plan.reencode
+            if audio_plan is not None
+            else external_track is not None or verdict.audio_needs_reencode
         )
 
         source_size = verdict.size_bytes
@@ -481,36 +514,24 @@ async def process_add(pool: asyncpg.Pool, job: AddJob) -> None:
             )
 
         started_at = time.monotonic()
+        stored_track = None
         try:
             if effective_already_correct:
                 uploaded_path = source
-                await _upload(source, job.object_key, heartbeat=_heartbeat)
             else:
-                if external_audio_source is not None:
-                    # The probed channel count of the external track feeds
-                    # the same per-channel bitrate formula the embedded
-                    # path already uses -- never the edition's own stored
-                    # channel count, which describes the embedded track
-                    # this job is no longer muxing in.
-                    external_track = await asyncio.to_thread(
-                        compat.external_audio_track, external_audio_source
-                    )
-                    cmd = remux.build_remux_command(
-                        source,
-                        scratch_video,
-                        audio_stream_index=job.audio_stream_index,
-                        reencode_audio=True,
-                        channels=external_track.channels,
-                        external_audio=str(external_audio_source),
-                    )
-                else:
-                    cmd = remux.build_remux_command(
-                        source,
-                        scratch_video,
-                        audio_stream_index=job.audio_stream_index,
-                        reencode_audio=verdict.audio_needs_reencode,
-                        channels=job.channels,
-                    )
+                cmd = remux.build_remux_command(
+                    source,
+                    scratch_video,
+                    audio_stream_index=job.audio_stream_index,
+                    reencode_audio=reencoded,
+                    channels=source_track.channels
+                    if audio_plan or external_track
+                    else job.channels,
+                    external_audio=str(external_audio_source)
+                    if external_audio_source
+                    else None,
+                    audio_plan=audio_plan,
+                )
                 # `-progress pipe:1` is what the shared runner reads its
                 # blocks from -- `build_remux_command` stays a pure
                 # function with no knowledge of the runner, so this is
@@ -532,7 +553,23 @@ async def process_add(pool: asyncpg.Pool, job: AddJob) -> None:
                     raise _JobCancelled()
 
                 uploaded_path = scratch_video
-                await _upload(scratch_video, job.object_key, heartbeat=_heartbeat)
+
+            if audio_plan is not None:
+                output = (
+                    probe_json
+                    if effective_already_correct
+                    else await heartbeat_while(
+                        lambda: compat.probe(uploaded_path),
+                        heartbeat=_heartbeat,
+                        stage="working",
+                    )
+                )
+                stored_track = compat.verify_audio_output(
+                    audio_plan, source_track, compat.audio_tracks(output)
+                )
+                if _should_cancel():
+                    raise _JobCancelled()
+            await _upload(uploaded_path, job.object_key, heartbeat=_heartbeat)
 
             # `editions.size_bytes` is a fact about the stored object, and
             # in the remux branch that is ffmpeg's output, not the source:
@@ -569,20 +606,6 @@ async def process_add(pool: asyncpg.Pool, job: AddJob) -> None:
             if await asyncio.to_thread(scratch_poster.exists):
                 await asyncio.to_thread(scratch_poster.unlink)
 
-        selected_track = next(
-            (t for t in verdict.tracks if t.index == job.audio_stream_index), None
-        )
-        # The technical detail describes whichever track actually
-        # ended up in the output -- the external dub when the job chose
-        # one, the embedded track otherwise. `job.audio_stream_index` never
-        # matches an external dub's own index by construction (the
-        # form never emits an embedded index alongside an external
-        # choice), so `selected_track` alone would silently record no
-        # language/title at all for a job that plainly has both.
-        audio_track_for_technical = (
-            external_track if external_audio_source is not None else selected_track
-        )
-
         async def _mark_active(conn) -> None:
             await queries.set_edition_technical(
                 conn,
@@ -591,49 +614,39 @@ async def process_add(pool: asyncpg.Pool, job: AddJob) -> None:
                 duration_seconds=verdict.duration_seconds or 0.0,
                 width=verdict.width or 0,
                 height=verdict.height or 0,
-                audio_language=(
-                    audio_track_for_technical.language
-                    if audio_track_for_technical
-                    else None
-                ),
-                audio_title=(
-                    audio_track_for_technical.title
-                    if audio_track_for_technical
-                    else None
-                ),
-                audio_reencoded=verdict.audio_needs_reencode,
-                # The four video parameters come straight from the verdict:
-                # the video stream is always copied, so its parameters
-                # already describe the stored object. The audio sample rate
-                # and channel layout come straight from the selected track
-                # for the same reason -- no downmix and no resample argument
-                # is ever emitted. The audio codec is reconciled to what the
-                # remux actually stores (compat.effective_audio_codec), since
-                # the probed source codec is not what ends up in the bucket
-                # whenever the track is re-encoded.
+                audio_language=(stored_track.language if stored_track else None)
+                or (source_track.language if source_track else None),
+                audio_title=(stored_track.title if stored_track else None)
+                or (source_track.title if source_track else None),
+                audio_reencoded=reencoded,
                 fps=verdict.fps,
                 video_profile=verdict.video_profile,
                 video_level=verdict.video_level,
                 pix_fmt=verdict.pix_fmt,
                 audio_codec=(
-                    compat.effective_audio_codec(
-                        audio_track_for_technical.codec,
-                        verdict.audio_needs_reencode,
-                        audio_track_for_technical.channels,
+                    stored_track.codec
+                    if stored_track
+                    else compat.effective_audio_codec(
+                        source_track.codec, reencoded, source_track.channels
                     )
-                    if audio_track_for_technical
+                    if source_track
                     else None
                 ),
                 audio_sample_rate=(
-                    audio_track_for_technical.sample_rate
-                    if audio_track_for_technical
+                    stored_track.sample_rate
+                    if stored_track
+                    else source_track.sample_rate
+                    if source_track
                     else None
                 ),
                 audio_channel_layout=(
-                    audio_track_for_technical.channel_layout
-                    if audio_track_for_technical
+                    stored_track.channel_layout
+                    if stored_track
+                    else source_track.channel_layout
+                    if source_track
                     else None
                 ),
+                audio_mode=job.audio_mode,
             )
             if poster_key is not None:
                 await queries.set_edition_poster(conn, job.edition_id, poster_key)
