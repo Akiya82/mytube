@@ -933,3 +933,34 @@ def test_a_ssa_choice_carries_no_force_style():
     )
 
     assert "force_style" not in graph.value
+
+
+@pytest.mark.parametrize("mode", ["aac", "ac3", "stereo", "copy"])
+def test_explicit_audio_argv_matches_remux_for_an_external_track(mode):
+    from mytube_media.compat import AudioTrack, plan_audio
+    from mytube_media.remux import build_remux_command
+    from mytube_media.transcode import build_transcode_command
+
+    track = AudioTrack(0, "aac", 6, None, None, 48000, "5.1", profile="LC")
+    audio = plan_audio(mode, track)
+    remux = build_remux_command(
+        "source.mp4",
+        "out.mp4",
+        audio_stream_index=0,
+        channels=6,
+        reencode_audio=True,
+        external_audio="dub.m4a",
+        audio_plan=audio,
+    )
+    transcode = build_transcode_command(
+        "source.mp4",
+        "out.mp4",
+        plan=_plan(),
+        subtitle=_subtitle(),
+        external_audio="dub.m4a",
+        audio_plan=audio,
+    )
+    assert (
+        remux[remux.index("-c:a") : remux.index("-movflags")]
+        == transcode[transcode.index("-c:a") : transcode.index("-movflags")]
+    )

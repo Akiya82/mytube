@@ -25,7 +25,8 @@ import math
 from dataclasses import dataclass
 from pathlib import Path
 
-from mytube_media.remux import audio_encode_args, stream_layout_args
+from mytube_media.compat import AudioPlan
+from mytube_media.remux import audio_output_args, stream_layout_args
 from mytube_media.subtitles import BUNDLED_FONT_FAMILY, SRT_FORCE_STYLE
 
 # --- rate control --------------------------------------
@@ -397,6 +398,7 @@ def build_transcode_command(
     plan: TranscodePlan,
     subtitle: SubtitleChoice,
     external_audio: str | None = None,
+    audio_plan: AudioPlan | None = None,
 ) -> list[str]:
     """The command the worker runs on the card. Decodes on NVDEC only when
     `plan.hwaccel` is set by the caller (the decision of whether the
@@ -453,13 +455,11 @@ def build_transcode_command(
     if plan.gop < NVENC_MIN_GOP_WITH_B_FRAMES:
         cmd += ["-bf", "0"]
 
-    if external_audio or plan.reencode_audio:
-        # The same arguments the as-is branch uses. An external track is
-        # always encoded, regardless of `plan.reencode_audio`: it is a
-        # source that is never already inside the destination container.
-        cmd += audio_encode_args(plan.audio_channels)
-    else:
-        cmd += ["-c:a", "copy"]
+    cmd += audio_output_args(
+        audio_plan,
+        channels=plan.audio_channels,
+        reencode=bool(external_audio) or plan.reencode_audio,
+    )
 
     # Without this, the moov atom sits at the end of the file and a player
     # downloads the whole thing before the first frame.

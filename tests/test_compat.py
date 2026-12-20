@@ -514,3 +514,49 @@ def test_the_audio_track_list_is_unchanged_by_the_extension():
         data = _load(fixture_name)
         verdict = analyze(data)
         assert verdict.tracks == audio_tracks(data)
+
+
+def test_explicit_audio_copy_uses_the_probed_aac_profile_and_limits():
+    from dataclasses import replace
+
+    from mytube_media import compat
+
+    track = compat.audio_tracks(
+        {
+            "streams": [
+                {
+                    "index": 2,
+                    "codec_type": "audio",
+                    "codec_name": "aac",
+                    "profile": "LC",
+                    "sample_rate": "48000",
+                    "channels": 6,
+                    "channel_layout": "5.1",
+                }
+            ]
+        }
+    )[0]
+    assert compat.copy_refusal(track) is None
+    assert compat.copy_refusal(replace(track, sample_rate=96000))
+    assert compat.copy_refusal(replace(track, channels=7))
+    assert compat.copy_refusal(replace(track, profile=None))
+    assert compat.copy_refusal(replace(track, profile="HE-AAC"))
+    assert compat.copy_refusal(replace(track, codec="eac3"))
+    assert compat.copy_refusal(replace(track, codec="ac3")) is None
+    assert compat.default_audio_mode(track) == "aac"
+    assert compat.stored_audio_codec(track.channels) == "ac3"
+
+
+def test_explicit_aac_requires_canonical_output_layout():
+    from dataclasses import replace
+
+    from mytube_media import compat
+
+    source = compat.AudioTrack(1, "ac3", 8, None, None, 48000, "7.1")
+    plan = compat.plan_audio("aac", source)
+    output = compat.AudioTrack(0, "aac", 6, None, None, 48000, "5.1", profile="LC")
+    assert compat.verify_audio_output(plan, source, [output]) == output
+    with pytest.raises(compat.ProbeError):
+        compat.verify_audio_output(plan, source, [replace(output, channel_layout=None)])
+    with pytest.raises(compat.ProbeError):
+        compat.verify_audio_output(plan, source, [output, output])

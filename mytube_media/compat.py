@@ -44,7 +44,8 @@ only: importing them here does not weaken the bare-python guarantee
 import json
 import struct
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from typing import Literal
 
 from mytube_media.stereo3d import detect_layout
 from mytube_media.subtitles import SubtitleTrack, embedded_tracks
@@ -155,6 +156,7 @@ class AudioTrack:
     external_path: str | None = None
     folder_label: str | None = None
     duration_seconds: float | None = None
+    profile: str | None = None
 
 
 @dataclass(frozen=True)
@@ -247,6 +249,7 @@ def probe(path) -> dict:
                 "json",
                 "-show_streams",
                 "-show_format",
+                "-show_chapters",
                 str(path),
             ],
             capture_output=True,
@@ -274,12 +277,7 @@ def probe(path) -> dict:
 
 
 def stored_audio_codec(channels: int) -> str:
-    """The codec this project stores a track as, decided by its width:
-    AAC up to stereo, AC-3 beyond. AVPro inside VRChat does not play
-    multichannel AAC; the same author's HLS-Converter ships a 5.1 track
-    as AC-3 and only stereo as AAC, and that recipe has played for this
-    audience.
-    """
+    """Keep the original AAC stereo and AC-3 surround policy for legacy jobs."""
     return "ac3" if channels > 2 else "aac"
 
 
@@ -311,9 +309,166 @@ def audio_tracks(probe_json: dict) -> list[AudioTrack]:
                 title=tags.get("title"),
                 sample_rate=_maybe_number(stream.get("sample_rate"), int),
                 channel_layout=stream.get("channel_layout"),
+                profile=stream.get("profile"),
             )
         )
     return tracks
+
+
+AudioMode = Literal["aac", "ac3", "stereo", "copy"]
+AUDIO_MODES = ("aac", "ac3", "stereo", "copy")
+MULTICHANNEL_DEFAULT: AudioMode = "aac"
+
+
+@dataclass(frozen=True)
+class AudioPlan:
+    mode: AudioMode
+    codec: str
+    channels: int
+    audio_filter: str | None = None
+
+    @property
+    def reencode(self) -> bool:
+        return self.mode != "copy"
+
+
+class AudioCopyRefused(ProbeError):
+    """The selected source cannot be copied under the delivery policy."""
+
+
+def default_audio_mode(track: AudioTrack) -> AudioMode:
+    return MULTICHANNEL_DEFAULT if track.channels > 2 else "aac"
+
+
+def copy_refusal(track: AudioTrack | None) -> str | None:
+    if track is None:
+        return "add.audio_mode.copy_unprobed"
+    if track.codec == "ac3":
+        return None
+    if track.codec != "aac":
+        return "add.audio_mode.copy_codec"
+    if track.profile != "LC":
+        return "add.audio_mode.copy_profile"
+    if not 1 <= track.channels <= 6:
+        return "add.audio_mode.copy_channels"
+    if track.sample_rate is None or not 1 <= track.sample_rate <= 48000:
+        return "add.audio_mode.copy_rate"
+    return None
+
+
+# Channel labels reported by ffprobe for the supported multichannel layouts.
+_STEREO_MIX_LAYOUTS = {
+    "2.1": "FL FR LFE",
+    "3.0": "FL FR FC",
+    "3.0(back)": "FL FR BC",
+    "3.1": "FL FR FC LFE",
+    "4.0": "FL FR FC BC",
+    "quad": "FL FR BL BR",
+    "quad(side)": "FL FR SL SR",
+    "4.1": "FL FR FC LFE BC",
+    "5.0": "FL FR FC BL BR",
+    "5.0(side)": "FL FR FC SL SR",
+    "5.1": "FL FR FC LFE BL BR",
+    "5.1(side)": "FL FR FC LFE SL SR",
+    "6.1": "FL FR FC LFE BC SL SR",
+    "6.1(back)": "FL FR FC LFE BL BR BC",
+    "7.0": "FL FR FC BL BR SL SR",
+    "7.1": "FL FR FC LFE BL BR SL SR",
+}
+
+
+def _stereo_filter(track: AudioTrack) -> str:
+    volume = "volume=-1.5dB"
+    if track.channels == 1:
+        return f"pan=stereo|FL=c0|FR=c0,{volume}"
+    if track.channels == 2:
+        return f"aformat=channel_layouts=stereo,{volume}"
+    speakers = _STEREO_MIX_LAYOUTS.get(track.channel_layout or "", "").split()
+    if len(speakers) != track.channels:
+        raise ProbeError("cannot map the source audio layout to stereo")
+    output = []
+    for front, back, side in (("FL", "BL", "SL"), ("FR", "BR", "SR")):
+        weights = (
+            (front, "1"),
+            ("FC", "0.9"),
+            (back, "0.5"),
+            (side, "0.5"),
+            ("BC", "0.5"),
+        )
+        terms = [
+            f"{weight}*{speaker}" for speaker, weight in weights if speaker in speakers
+        ]
+        output.append(f"{front}<" + "+".join(terms))
+    return f"pan=stereo|{'|'.join(output)},{volume}"
+
+
+def plan_audio(mode: AudioMode, track: AudioTrack) -> AudioPlan:
+    if mode == "copy":
+        reason = copy_refusal(track)
+        if reason is not None:
+            raise AudioCopyRefused(reason)
+        return AudioPlan(mode, track.codec, track.channels)
+    if track.channels < 1:
+        raise ProbeError("source audio channel count is unknown")
+    if mode == "stereo":
+        return AudioPlan(mode, "aac", 2, _stereo_filter(track))
+    if mode == "aac":
+        if track.channels > 2:
+            return AudioPlan(mode, "aac", 6, "aformat=channel_layouts=5.1")
+        return AudioPlan(mode, "aac", track.channels)
+    if mode == "ac3":
+        audio_filter = (
+            "aformat=channel_layouts=5.1(side)" if track.channels > 6 else None
+        )
+        return AudioPlan(mode, "ac3", min(track.channels, 6), audio_filter)
+    raise ValueError(f"invalid audio mode: {mode!r}")
+
+
+def verify_audio_output(
+    plan: AudioPlan | None, source: AudioTrack, tracks: list[AudioTrack]
+) -> AudioTrack:
+    if len(tracks) != 1:
+        raise ProbeError("expected exactly one output audio track")
+    output = tracks[0]
+    if not output.codec or not output.sample_rate or output.sample_rate < 1:
+        raise ProbeError("output audio codec or sample rate is unknown")
+    if plan is None:
+        return output
+    if output.codec != plan.codec or output.channels != plan.channels:
+        raise ProbeError("output audio does not match the selected mode")
+    if plan.mode == "copy":
+        if (
+            output.sample_rate != source.sample_rate
+            or source.channel_layout not in (None, "unknown", output.channel_layout)
+            or (source.codec == "aac" and output.profile != source.profile)
+        ):
+            raise ProbeError("copied audio properties differ from the selected source")
+    elif plan.codec == "aac":
+        expected_layout = {1: "mono", 2: "stereo", 6: "5.1"}[plan.channels]
+        if (
+            output.profile != "LC"
+            or output.sample_rate != 48000
+            or output.channel_layout != expected_layout
+        ):
+            raise ProbeError("output AAC is not in the requested LC layout at 48 kHz")
+    return output
+
+
+def can_upload_audio_copy(
+    probe_json: dict, selected_index: int, *, moov_first: bool
+) -> bool:
+    streams = probe_json.get("streams", [])
+    formats = (probe_json.get("format", {}).get("format_name") or "").split(",")
+    return (
+        moov_first
+        and "mp4" in formats
+        and probe_json.get("chapters") == []
+        and len(streams) == 2
+        and streams[0].get("index") == selected_index
+        and streams[0].get("codec_type") == "audio"
+        and streams[1].get("codec_type") == "video"
+        and _video_eligibility(streams[1])[0]
+    )
 
 
 # The gap above which the interface shows a duration-mismatch
@@ -340,16 +495,11 @@ def external_audio_track(path, *, folder_label: str | None = None) -> AudioTrack
     or a source file to compute it relative to.
     """
     probe_json = probe(path)
-    stream = next(s for s in probe_json["streams"] if s.get("codec_type") == "audio")
-    tags = stream.get("tags") or {}
-    return AudioTrack(
-        index=stream.get("index", 0),
-        codec=stream.get("codec_name", ""),
-        channels=stream.get("channels", 0),
-        language=tags.get("language"),
-        title=tags.get("title"),
-        sample_rate=_maybe_number(stream.get("sample_rate"), int),
-        channel_layout=stream.get("channel_layout"),
+    tracks = audio_tracks(probe_json)
+    if not tracks:
+        raise ProbeError(f"external audio has no audio stream: {path}")
+    return replace(
+        tracks[0],
         external_path=str(path),
         folder_label=folder_label,
         duration_seconds=_maybe_number(

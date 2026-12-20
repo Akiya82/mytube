@@ -28,7 +28,7 @@ command is built.
 
 import subprocess
 
-from mytube_media.compat import stored_audio_codec
+from mytube_media.compat import AudioPlan, stored_audio_codec
 
 # Roughly 96 kbit/s per audio channel, floored so a mono/stereo
 # re-encode never drops below a sane minimum, capped so a source with an
@@ -83,6 +83,24 @@ def audio_encode_args(channels: int) -> list[str]:
     return ["-c:a", "aac", "-b:a", f"{aac_bitrate_for(channels)}k"]
 
 
+def audio_output_args(
+    plan: AudioPlan | None, *, channels: int, reencode: bool
+) -> list[str]:
+    """Build the audio options for either processing path."""
+    if plan is None:
+        return audio_encode_args(channels) if reencode else ["-c:a", "copy"]
+    if not plan.reencode:
+        return ["-c:a", "copy"]
+    args = ["-c:a", plan.codec, "-ar", "48000"]
+    if plan.codec == "aac":
+        args += ["-profile:a", "aac_low", "-b:a", f"{aac_bitrate_for(plan.channels)}k"]
+    else:
+        args += ["-b:a", f"{AC3_KBPS}k"]
+    if plan.audio_filter:
+        args += ["-af", plan.audio_filter]
+    return args
+
+
 def stream_layout_args(video_map: str, audio_map: str) -> list[str]:
     """Audio first, then video, and no chapter track -- the layout of every
     file this project stores.
@@ -105,6 +123,7 @@ def build_remux_command(
     reencode_audio: bool,
     channels: int,
     external_audio: str | None = None,
+    audio_plan: AudioPlan | None = None,
 ) -> list[str]:
     """Video is always `-c:v copy`. Audio is `-c:a copy` when the source
     track already is what this project stores (`reencode_audio=False`)
@@ -140,13 +159,9 @@ def build_remux_command(
     if external_audio:
         extra_input = ["-i", str(external_audio)]
         audio_map = "1:a:0"
-        audio_codec_args = audio_encode_args(channels)
     else:
         extra_input = []
         audio_map = f"0:{audio_stream_index}"
-        audio_codec_args = (
-            audio_encode_args(channels) if reencode_audio else ["-c:a", "copy"]
-        )
     return [
         "ffmpeg",
         "-y",
@@ -156,7 +171,11 @@ def build_remux_command(
         *stream_layout_args("0:v:0", audio_map),
         "-c:v",
         "copy",
-        *audio_codec_args,
+        *audio_output_args(
+            audio_plan,
+            channels=channels,
+            reencode=bool(external_audio) or reencode_audio,
+        ),
         "-movflags",
         "+faststart",
         str(destination),

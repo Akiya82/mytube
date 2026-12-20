@@ -209,3 +209,21 @@ def test_run_ffmpeg_succeeds_silently_on_zero_exit(monkeypatch):
     monkeypatch.setattr(subprocess, "run", lambda *a, **k: fake_result)
 
     run_ffmpeg(["ffmpeg", "-i", "x"], timeout=5)  # must not raise
+
+
+def test_explicit_copy_supports_the_selected_external_track():
+    from mytube_media.compat import AudioTrack, plan_audio
+
+    track = AudioTrack(0, "aac", 6, None, None, 48000, "5.1", profile="LC")
+    command = build_remux_command(
+        "source.mp4",
+        "out.mp4",
+        audio_stream_index=0,
+        channels=6,
+        reencode_audio=True,
+        external_audio="dub.m4a",
+        audio_plan=plan_audio("copy", track),
+    )
+    assert command[command.index("-map") + 1] == "1:a:0"
+    assert command[command.index("-c:a") + 1] == "copy"
+    assert "-af" not in command
