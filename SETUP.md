@@ -266,6 +266,19 @@ exactly as it always has and is not affected by any of this.
 
 ## Conversion worker
 
+The API and converter must both speak worker protocol 4. Pin both images to
+the same dated release. The stock worker Compose builds locally, so check out
+the exact commit for the API tag on the GPU host before running:
+
+```sh
+docker compose --env-file .env.worker -f docker-compose.worker.yml up -d --build
+```
+
+A response with `error: protocol_mismatch` and both version numbers means the
+images need to be paired. A `401` points to the worker token, a plain host
+`400` points to routing, and `waiting_for_gpu` means the converter reached
+the API but is waiting for GPU capacity.
+
 **This is optional.** Without it, adding a file as-is (a remux, no re-encode)
 still works exactly as described above — only converting an incompatible
 source needs a worker. If your machine has no capable GPU, the rest of this
@@ -789,6 +802,26 @@ with `docker rmi mytube-check-api mytube-check-worker`.
 
 ## Upgrading
 
+The [Phase 7 acceptance record](docs/experiments/14-phase-7-owner-acceptance.md#проверки-кандидата) includes the staged rollback results.
+
+Before updating to protocol 4, stop submissions from the web, CLI and
+automation. Leave both consumers and the worker report routes running until
+this query returns zero rows:
+
+```sh
+docker compose exec -T db sh -c 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<'SQL'
+SELECT kind, status, count(*)
+FROM jobs
+WHERE kind IN ('remux', 'transcode') AND status IN ('queued', 'running')
+GROUP BY kind, status;
+SQL
+```
+
+Stop the drained GPU converter, update the API and wait for migration
+`0009` to finish at API startup. Start the matching converter and try a
+test claim and terminal report before reopening submissions. Keep the
+matched pair running if the queue cannot drain.
+
 `docker compose up -d --wait` — the only bring-up command elsewhere in this
 document — **does not fetch a newer image.** The interface runs from the
 published image, and Docker keeps whatever copy of the tag it already has. An
@@ -830,6 +863,22 @@ Step 4 before step 5 is the whole point: a reader who publishes first and
 checks later has no way to know how long the panel was open.
 
 ## Rolling back
+
+For a protocol 4 incident, prefer a fix on a matched pair that understands
+migration `0009`. An emergency rollback to protocol 3 removes the saved
+audio mode from jobs and editions, including failed jobs that might be
+retried. Drain both consumers, save a database backup, and stop the API and
+worker while keeping PostgreSQL running. From the candidate checkout with
+its API image still selected, use a one-off Alembic process:
+
+```sh
+docker compose run --rm --no-deps --entrypoint alembic api downgrade 0008
+docker compose run --rm --no-deps --entrypoint alembic api current
+```
+
+Confirm revision `0008` before starting the previous matching API and
+worker. Keep the pre-downgrade backup. The procedure below applies to the
+older authentication rollout.
 
 Reverting the application while the reverse-proxy vhost keeps forwarding the
 interface hostname is not a rollback — it is the same exposure, arrived at
