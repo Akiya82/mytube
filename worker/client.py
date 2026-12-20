@@ -29,7 +29,7 @@ import httpx
 # claim response widened to carry `external_audio_path`, which
 # this converter now reads. See `orchestrator/web/routes_worker.py`'s own
 # copy of this constant for why the two images cannot be rolled apart.
-WORKER_PROTOCOL_VERSION = 3
+WORKER_PROTOCOL_VERSION = 4
 
 # How long the heartbeat and the final report keep retrying. No existing
 # precedent in this codebase names a duration -- this is a reasonable
@@ -269,15 +269,18 @@ class WorkerClient:
             ),
         )
 
-    async def failed(self, job_id, *, attempt: int, reason_key: str) -> None:
+    async def failed(
+        self, job_id, *, attempt: int, reason_key: str, detail: str | None = None
+    ) -> None:
         """A conversion the converter gave up on. `reason_key` must be
         one of the service's own allowed catalog keys
         (`ALLOWED_FAILURE_REASONS`) -- an unknown key is refused by the
         service (400), never sent as a raw ffmpeg message.
         """
-        await self._post_and_decide(
-            f"/jobs/{job_id}/failed", self._body(attempt=attempt, reason_key=reason_key)
-        )
+        body = self._body(attempt=attempt, reason_key=reason_key)
+        if detail is not None:
+            body["detail"] = detail
+        await self._post_and_decide(f"/jobs/{job_id}/failed", body)
 
     async def cancelled(self, job_id, *, attempt: int) -> None:
         """Confirms a cancellation the converter learned of from an

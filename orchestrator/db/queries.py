@@ -452,6 +452,7 @@ async def set_edition_technical(
     audio_codec: str | None = None,
     audio_sample_rate: int | None = None,
     audio_channel_layout: str | None = None,
+    audio_mode: str | None = None,
 ) -> None:
     """Record the technical detail ffprobe already produced -- the
     library row's size/duration/resolution/audio-track line, all of it
@@ -474,7 +475,8 @@ async def set_edition_technical(
         SET size_bytes = $2, duration_seconds = $3, width = $4, height = $5,
             audio_language = $6, audio_title = $7, audio_reencoded = $8,
             fps = $9, video_profile = $10, video_level = $11, pix_fmt = $12,
-            audio_codec = $13, audio_sample_rate = $14, audio_channel_layout = $15
+            audio_codec = $13, audio_sample_rate = $14, audio_channel_layout = $15,
+            audio_mode = COALESCE($16, audio_mode)
         WHERE id = $1
         """,
         edition_id,
@@ -492,6 +494,7 @@ async def set_edition_technical(
         audio_codec,
         audio_sample_rate,
         audio_channel_layout,
+        audio_mode,
     )
 
 
@@ -3526,7 +3529,7 @@ async def editions_missing_technical(conn: asyncpg.Connection) -> list[asyncpg.R
         JOIN episodes ep ON ep.id = e.episode_id
         JOIN seasons s ON s.id = ep.season_id
         JOIN titles t ON t.id = s.title_id
-        WHERE t.status = 'active' AND e.fps IS NULL
+        WHERE t.status = 'active' AND e.fps IS NULL AND e.audio_mode IS NULL
         """
     )
 
@@ -3770,6 +3773,7 @@ async def enqueue_job(
     stereo_layout: str | None = None,
     external_audio_path: str | None = None,
     make_default_when_ready: bool = False,
+    audio_mode: str | None = None,
 ):
     """Insert a queued job of `kind` and return its id.
 
@@ -3790,9 +3794,9 @@ async def enqueue_job(
             kind, title_id, playlist_id, edition_id, source_path,
             audio_stream_index, subtitle_kind, subtitle_stream_index,
             subtitle_path, stereo_layout, external_audio_path,
-            make_default_when_ready
+            make_default_when_ready, audio_mode
         )
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
         RETURNING id
         """,
         kind,
@@ -3807,6 +3811,7 @@ async def enqueue_job(
         stereo_layout,
         external_audio_path,
         make_default_when_ready,
+        audio_mode,
     )
 
 

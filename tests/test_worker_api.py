@@ -445,6 +445,7 @@ async def test_a_claim_carries_only_the_operator_s_choices(monkeypatch, client):
         "subtitle_path": None,
         "stereo_layout": None,
         "external_audio_path": None,
+        "audio_mode": "copy",
     }
 
     async def _fake_record_worker_seen(conn, *, worker_name, status):
@@ -486,8 +487,10 @@ async def test_a_claim_carries_only_the_operator_s_choices(monkeypatch, client):
         "subtitle_path",
         "stereo_layout",
         "external_audio_path",
+        "audio_mode",
     }
     assert set(payload.keys()) == expected_keys
+    assert payload["audio_mode"] == "copy"
 
 
 async def test_a_claim_records_the_check_in_even_when_it_finds_nothing(
@@ -1665,3 +1668,25 @@ def test_a_missing_embedded_index_with_no_external_audio_still_raises_probe_mism
 
     assert client.done_calls == []
     assert client.failed_calls == ["failed.reason.probe_mismatch"]
+
+
+@pytest.mark.parametrize(
+    "detail", ["private-diagnostic-" * 300, {"private-diagnostic": 1}]
+)
+async def test_invalid_failed_detail_is_rejected_without_reflecting_input(
+    client, detail
+):
+    async with client:
+        response = await client.post(
+            f"/worker/jobs/{STUB_JOB_ID}/failed",
+            json={
+                "protocol": WORKER_PROTOCOL_VERSION,
+                "worker": "ml-server",
+                "attempt": 1,
+                "reason_key": "failed.reason.unknown",
+                "detail": detail,
+            },
+            headers={"Authorization": f"Bearer {WORKER_TOKEN}"},
+        )
+    assert response.status_code == 422
+    assert "private-diagnostic" not in response.text

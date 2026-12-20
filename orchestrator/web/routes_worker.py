@@ -25,7 +25,9 @@ import uuid
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
+from fastapi.routing import APIRoute
 from pydantic import BaseModel, Field
 
 from orchestrator.config import get_settings
@@ -35,14 +37,8 @@ from orchestrator.storage import delete_object, invalidate_usage_cache
 logger = logging.getLogger(__name__)
 
 WORKER_PREFIX = "/worker/"
-# Raised to 3 when the claim response grew `external_audio_path`, a field
-# an older converter does not read and a newer one requires. The two
-# images are non-interoperable across this bump -- the
-# converter is built from source on the GPU host by
-# `docker-compose.worker.yml`, not pulled from the registry alongside the
-# interface, so until it is rebuilt from the same commit it exits at its
-# first claim rather than silently ignoring the new field.
-WORKER_PROTOCOL_VERSION = 3
+# Protocol 4 carries the selected audio mode and optional failure detail.
+WORKER_PROTOCOL_VERSION = 4
 
 # The dotted catalog keys a converter is allowed to report on
 # POST .../failed. Anything else is refused -- this is what keeps
@@ -57,6 +53,7 @@ ALLOWED_FAILURE_REASONS: frozenset[str] = frozenset(
         "failed.reason.crashed_converter",
         "failed.reason.gpu_out_of_memory",
         "failed.reason.probe_mismatch",
+        "failed.reason.audio_copy_incompatible",
         "failed.reason.protocol_mismatch",
         "failed.reason.unreadable_source",
         "failed.reason.disk_full",
@@ -90,7 +87,31 @@ async def require_worker_token(
         raise HTTPException(status_code=401)
 
 
-router = APIRouter(prefix="/worker", dependencies=[Depends(require_worker_token)])
+class WorkerRoute(APIRoute):
+    def get_route_handler(self):
+        handler = super().get_route_handler()
+        if not self.path.endswith("/failed"):
+            return handler
+
+        async def validate_failed_report(request: Request):
+            try:
+                return await handler(request)
+            except RequestValidationError as exc:
+                # The standard validation response includes rejected input values.
+                errors = [
+                    {"loc": error["loc"], "type": error["type"], "msg": error["msg"]}
+                    for error in exc.errors()
+                ]
+                return JSONResponse(status_code=422, content={"detail": errors})
+
+        return validate_failed_report
+
+
+router = APIRouter(
+    prefix="/worker",
+    dependencies=[Depends(require_worker_token)],
+    route_class=WorkerRoute,
+)
 
 
 class _WorkerRequest(BaseModel):
@@ -193,6 +214,7 @@ class DoneBody(_WorkerRequest):
 class FailedBody(_WorkerRequest):
     attempt: int = Field(ge=1)
     reason_key: str
+    detail: str | None = Field(default=None, max_length=4096, strict=True)
 
 
 class CancelledBody(_WorkerRequest):
@@ -297,6 +319,7 @@ async def claim_route(request: Request, body: ClaimBody):
         "subtitle_path": claimed["subtitle_path"],
         "stereo_layout": claimed["stereo_layout"],
         "external_audio_path": claimed["external_audio_path"],
+        "audio_mode": claimed.get("audio_mode"),
     }
 
 
@@ -482,6 +505,7 @@ async def done_route(job_id: uuid.UUID, request: Request, body: DoneBody):
                         audio_codec=body.audio_codec,
                         audio_sample_rate=body.audio_sample_rate,
                         audio_channel_layout=body.audio_channel_layout,
+                        audio_mode=job_row.get("audio_mode"),
                     )
                     if body.poster_key is not None:
                         await queries.set_edition_poster(

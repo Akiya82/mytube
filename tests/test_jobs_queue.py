@@ -155,6 +155,7 @@ async def test_a_transcode_job_carries_the_operator_s_choices_and_nothing_derive
         subtitle_kind="external",
         subtitle_path="Movies/choices.ru.srt",
         stereo_layout="sbs_full",
+        audio_mode="aac",
     )
 
     row = await db_conn.fetchrow("SELECT * FROM jobs WHERE id = $1", job_id)
@@ -164,6 +165,7 @@ async def test_a_transcode_job_carries_the_operator_s_choices_and_nothing_derive
     assert row["subtitle_kind"] == "external"
     assert row["subtitle_path"] == "Movies/choices.ru.srt"
     assert row["stereo_layout"] == "sbs_full"
+    assert row["audio_mode"] == "aac"
     assert not columns & {"argv", "filter_chain", "encoder_flags", "command"}
 
 
