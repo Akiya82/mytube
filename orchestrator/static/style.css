@@ -1123,3 +1123,10 @@ button.site-nav__link {
   white-space: nowrap;
   border: 0;
 }
+
+@media (max-width: 560px) {
+  .folder-file-row__meta {
+    grid-column: 1 / -1;
+    overflow-wrap: anywhere;
+  }
+}

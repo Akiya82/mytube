@@ -272,5 +272,9 @@
   "add.audio_mode.copy_channels": "У AAC должно быть от одного до шести каналов.",
   "add.audio_mode.copy_rate": "У AAC должна быть известна частота не выше 48 кГц.",
   "add.audio_mode.video_stays": "Видеодорожка останется без изменений.",
-  "failed.reason.audio_copy_incompatible": "Выбранную аудиодорожку больше нельзя скопировать."
+  "failed.reason.audio_copy_incompatible": "Выбранную аудиодорожку больше нельзя скопировать.",
+  "folder.audio_mode.copy_blocked": "Нельзя скопировать выбранный звук во всех включённых эпизодах.",
+  "folder.audio_mode.stale": "Папка изменилась после открытия формы. Откройте её заново и проверьте список файлов и дорожек.",
+  "folder.audio_mode.scope": "Режим звука применяется к файлам, которые будут обработаны.",
+  "folder.audio_mode.reload": "Открыть папку заново"
 }

@@ -16,6 +16,8 @@ carries every viewer's playback, and a folder can hold two dozen files.
 """
 
 import asyncio
+import hashlib
+import json
 import shutil
 import uuid
 from collections import Counter
@@ -24,6 +26,7 @@ from pathlib import Path
 from fastapi import APIRouter, Request
 from fastapi.responses import RedirectResponse
 
+from mytube_media import compat
 from mytube_media.compat import (
     ProbeError,
     analyze,
@@ -194,6 +197,7 @@ async def _process_file(
             pass
 
         verdict = None
+        moov_first = False
         if probe_json is not None:
             try:
                 moov_first = await asyncio.to_thread(moov_before_mdat, abs_path)
@@ -245,6 +249,8 @@ async def _process_file(
 
     return {
         "entry": entry,
+        "probe_json": probe_json,
+        "moov_first": moov_first,
         "verdict": verdict,
         "probe_failed": probe_json is None,
         "subtitle_candidates": subtitle_candidates,
@@ -825,6 +831,8 @@ def _render_edition_folder_screen(
     stereo_layout: str | None = None,
     refusal_message_key: str | None = None,
     estimate_seconds: float = 0.0,
+    audio_mode_form=None,
+    audio_refusals=None,
 ):
     """The edition screen: the GET render and the refused-POST
     re-render both go through this one function -- the same "refusal
@@ -845,6 +853,9 @@ def _render_edition_folder_screen(
     return render(
         request,
         "folder_confirm.html",
+        **_folder_audio_context(
+            edition_built, rows, audio_choice_index, audio_mode_form, audio_refusals
+        ),
         edition_mode=True,
         rel_path=rel_path,
         breadcrumb=breadcrumb,
@@ -1021,9 +1032,7 @@ async def folder_confirm_route(
     required_total = sum(
         required_free_bytes(
             row["size_bytes"],
-            already_correct=bool(
-                row["verdict"] is not None and row["verdict"].already_correct
-            ),
+            already_correct=False,
         )
         for row in checked_unmoved
     )
@@ -1036,6 +1045,7 @@ async def folder_confirm_route(
     return render(
         request,
         "folder_confirm.html",
+        **_folder_audio_context(built, rows, 0),
         rel_path=rel_path,
         breadcrumb=_breadcrumb(rel_path),
         group_summaries=group_summaries,
@@ -1166,6 +1176,126 @@ def _fallback_audio_selection(
     return "embedded", 0, None, None
 
 
+def _folder_snapshot(built: dict) -> str:
+    fields = (
+        "audio_options",
+        "subtitle_options",
+        "audio_fallback",
+        "subtitle_fallback",
+    )
+
+    def signatures(data):
+        return [[item["signature"] for item in data.get(key, [])] for key in fields]
+
+    rows = [
+        [
+            row["rel_path"],
+            str(row.get("episode_id", "")),
+            bool(row.get("moved")),
+            signatures(row),
+        ]
+        for row in built["rows"]
+    ]
+    content = json.dumps([rows, signatures(built)], ensure_ascii=False)
+    return hashlib.sha256(content.encode()).hexdigest()
+
+
+def _selected_folder_audio(result, signature):
+    selection = _resolve_audio_selection(
+        result, signature
+    ) or _fallback_audio_selection(result)
+    kind, index, path, _channels = selection
+    if kind == "external":
+        track = next(
+            (
+                track
+                for _, track in result["audio_candidates"]
+                if track.external_path == path
+            ),
+            None,
+        )
+    else:
+        verdict = result["verdict"]
+        track = (
+            next((track for track in verdict.tracks if track.index == index), None)
+            if verdict
+            else None
+        )
+    return selection, track
+
+
+def _folder_audio_context(built, rows, audio_choice_index, form=None, refusals=None):
+    options = built["audio_options"]
+    index = audio_choice_index if audio_choice_index is not None else 0
+    signature = options[index]["signature"] if index < len(options) else None
+    copy_reason = None
+    for row in rows:
+        result = built["results_by_path"][row["rel_path"]]
+        entries = [
+            (f"{opt['kind']}:{i}", opt["signature"]) for i, opt in enumerate(options)
+        ]
+        entries.extend(
+            (f"fallback:{opt['kind']}:{i}", opt["signature"])
+            for i, opt in enumerate(row.get("audio_fallback", []))
+        )
+        entries.append(("", None))
+        row["audio_copy_options"] = {
+            value: compat.copy_refusal(_selected_folder_audio(result, choice)[1]) or ""
+            for value, choice in entries
+        }
+        row["audio_copy_refusal"] = (refusals or {}).get(row["rel_path"])
+        if row["checked"] and not row.get("moved"):
+            fallback = row.get("selected_audio_fallback_index")
+            if fallback is not None:
+                chosen = row.get("audio_fallback", [])[fallback]["signature"]
+            else:
+                chosen = signature
+            _, track = _selected_folder_audio(result, chosen)
+            copy_reason = copy_reason or compat.copy_refusal(track)
+    return {
+        "folder_audio_snapshot": _folder_snapshot(built),
+        "selected_audio_mode": (form.get("audio_mode") if form else None)
+        or compat.MULTICHANNEL_DEFAULT,
+        "selected_copy_reason": copy_reason,
+        "audio_copy_blocked": bool(refusals),
+    }
+
+
+def _folder_audio_preflight(built, rows, requested):
+    refusals = {}
+    has_surround = False
+    for row in rows:
+        selection, track = _selected_folder_audio(
+            built["results_by_path"][row["rel_path"]], row["audio_signature"]
+        )
+        row["audio_selection"] = selection
+        has_surround = has_surround or bool(track and track.channels > 2)
+        if requested == "copy" and (reason := compat.copy_refusal(track)):
+            refusals[row["rel_path"]] = reason
+    return requested or (
+        compat.MULTICHANNEL_DEFAULT if has_surround else "aac"
+    ), refusals
+
+
+async def _folder_space_available(built, rows, mode, settings):
+    required = 0
+    for row in rows:
+        result = built["results_by_path"][row["rel_path"]]
+        kind, index, _external, _channels = row["audio_selection"]
+        direct = (
+            mode == "copy"
+            and kind == "embedded"
+            and compat.can_upload_audio_copy(
+                result["probe_json"] or {}, index, moov_first=result["moov_first"]
+            )
+        )
+        required += required_free_bytes(row["size_bytes"], already_correct=direct)
+    if not required:
+        return True
+    free = await asyncio.to_thread(lambda: shutil.disk_usage(settings.work_dir).free)
+    return free >= required
+
+
 def _resolve_subtitle_selection(
     result: dict, signature: tuple | None
 ) -> tuple[str, int | None, str | None]:
@@ -1207,6 +1337,8 @@ def _render_refused_folder_screen(
     validation: FolderValidation,
     active_index: int,
     group_summaries: list[dict],
+    audio_mode_form=None,
+    audio_refusals=None,
 ):
     """The refusal half of the save: the identical screen the GET route
     renders, with every value the operator actually submitted --
@@ -1272,6 +1404,9 @@ def _render_refused_folder_screen(
     return render(
         request,
         "folder_confirm.html",
+        **_folder_audio_context(
+            built, rows, audio_choice_index, audio_mode_form, audio_refusals
+        ),
         rel_path=rel_path,
         breadcrumb=_breadcrumb(rel_path),
         group_summaries=group_summaries,
@@ -1339,6 +1474,22 @@ async def _handle_edition_folder_submit(
 
     submitted_slug_raw = form.get("edition_slug", "").strip()
     make_default = form.get("make_default") is not None
+
+    if form.get("audio_mode_form") and form.get(
+        "folder_audio_snapshot"
+    ) != _folder_snapshot(edition_built):
+        return _render_edition_folder_screen(
+            request,
+            rel_path=rel_path,
+            breadcrumb=_breadcrumb(rel_path),
+            group_summaries=group_summaries,
+            active_index=active_index,
+            edition_built=edition_built,
+            settings=settings,
+            submitted_edition_slug=submitted_slug_raw,
+            submitted_make_default=make_default,
+            refusal_message_key="folder.audio_mode.stale",
+        )
 
     audio_choice_raw = form.get("audio_choice", "")
     default_audio_signature = edition_built["default_audio_signature"]
@@ -1491,6 +1642,21 @@ async def _handle_edition_folder_submit(
         ],
     )
 
+    new_rows = [r for r in resolved_rows if r["ticked"]]
+    audio_mode, refusals = _folder_audio_preflight(
+        edition_built, new_rows, form.get("audio_mode")
+    )
+    if validation.ok and refusals:
+        validation = FolderValidation(False, "folder.audio_mode.copy_blocked")
+    if (
+        validation.ok
+        and action == "add"
+        and not await _folder_space_available(
+            edition_built, new_rows, audio_mode, settings
+        )
+    ):
+        validation = FolderValidation(False, "reason.storage_full")
+
     if not validation.ok:
         rows = []
         for original, resolved in zip(edition_built["rows"], resolved_rows):
@@ -1520,9 +1686,9 @@ async def _handle_edition_folder_submit(
             subtitle_choice_index=subtitle_choice_index,
             stereo_layout=stereo_layout,
             refusal_message_key=validation.message_key,
+            audio_mode_form=form,
+            audio_refusals=refusals,
         )
-
-    new_rows = [r for r in resolved_rows if r["ticked"]]
 
     async with conn.transaction():
         await conn.execute(
@@ -1544,10 +1710,9 @@ async def _handle_edition_folder_submit(
             result = results_by_path[r["rel_path"]]
             edition_id = uuid.uuid4()
             object_key = f"{edition_id}.mp4"
-            selection = _resolve_audio_selection(result, r["audio_signature"])
-            if selection is None:
-                selection = _fallback_audio_selection(result)
-            audio_kind, audio_index, audio_external, audio_channels = selection
+            audio_kind, audio_index, audio_external, audio_channels = r[
+                "audio_selection"
+            ]
             external_audio_rel_path = (
                 relative_to_root(root, Path(audio_external))
                 if audio_kind == "external" and audio_external
@@ -1587,6 +1752,7 @@ async def _handle_edition_folder_submit(
                     subtitle_path=subtitle_path,
                     stereo_layout=stereo_layout,
                     external_audio_path=external_audio_rel_path,
+                    audio_mode=audio_mode,
                     make_default_when_ready=make_default,
                 )
             else:
@@ -1598,6 +1764,7 @@ async def _handle_edition_folder_submit(
                     source_path=r["rel_path"],
                     audio_stream_index=audio_stream_index,
                     external_audio_path=external_audio_rel_path,
+                    audio_mode=audio_mode,
                     make_default_when_ready=make_default,
                 )
 
@@ -1649,6 +1816,17 @@ async def folder_confirm_submit_route(request: Request, path: str):
     groups_list = _group_files(video_entries, recognised_by_path)
 
     form = await request.form()
+    requested_audio_mode = form.get("audio_mode")
+    if (
+        requested_audio_mode is not None
+        and requested_audio_mode not in compat.AUDIO_MODES
+    ):
+        return _unreachable_response(request, status_code=400)
+    if form.get("audio_mode_form") and (
+        requested_audio_mode is None
+        or (form.get("add") is None) == (form.get("convert") is None)
+    ):
+        return _unreachable_response(request, status_code=400)
 
     group_raw = form.get("group", "0")
     try:
@@ -1700,6 +1878,16 @@ async def folder_confirm_submit_route(request: Request, path: str):
             built = await _build_rows(conn, root, active_entries, recognised_by_path)
         except SlugError:
             return _unreachable_response(request, status_code=400)
+
+        if form.get("audio_mode_form") and form.get(
+            "folder_audio_snapshot"
+        ) != _folder_snapshot(built):
+            return render(
+                request,
+                "folder_audio_stale.html",
+                status_code=409,
+                retry_href=_folder_href(rel_path) + f"?group={active_index}",
+            )
 
         submitted_title_mode = form.get("title_mode", "")
         mode = (
@@ -1895,6 +2083,20 @@ async def folder_confirm_submit_route(request: Request, path: str):
             ],
         )
 
+        new_rows = [r for r in resolved_rows if r["ticked"] and not r["moved"]]
+        move_rows = [r for r in resolved_rows if r["ticked"] and r["moved"]]
+        audio_mode, refusals = _folder_audio_preflight(
+            built, new_rows, requested_audio_mode
+        )
+        if validation.ok and refusals:
+            validation = FolderValidation(False, "folder.audio_mode.copy_blocked")
+        if (
+            validation.ok
+            and action == "add"
+            and not await _folder_space_available(built, new_rows, audio_mode, settings)
+        ):
+            return _unreachable_response(request, status_code=400)
+
         if not validation.ok:
             return _render_refused_folder_screen(
                 request,
@@ -1910,36 +2112,9 @@ async def folder_confirm_submit_route(request: Request, path: str):
                 validation=validation,
                 active_index=active_index,
                 group_summaries=group_summaries,
+                audio_mode_form=form,
+                audio_refusals=refusals,
             )
-
-        new_rows = [r for r in resolved_rows if r["ticked"] and not r["moved"]]
-        move_rows = [r for r in resolved_rows if r["ticked"] and r["moved"]]
-
-        # The as-is free-space precheck, applied once over the whole
-        # ticked-and-new set; conversion carries no interface-side
-        # precheck of its own. Reachable here only by a request
-        # bypassing the already-disabled button the GET render shows for
-        # the identical condition, so a plain refusal is answered rather
-        # than a friendly re-render.
-        if action == "add":
-            required_total = 0
-            for r in new_rows:
-                verdict = r["verdict"]
-                already_correct = bool(verdict is not None and verdict.already_correct)
-                selection = _resolve_audio_selection(
-                    results_by_path[r["rel_path"]], r["audio_signature"]
-                )
-                if selection is not None and selection[0] == "external":
-                    already_correct = False
-                required_total += required_free_bytes(
-                    r["size_bytes"], already_correct=already_correct
-                )
-            if required_total:
-                free_bytes = await asyncio.to_thread(
-                    lambda: shutil.disk_usage(settings.work_dir).free
-                )
-                if free_bytes < required_total:
-                    return _unreachable_response(request, status_code=400)
 
         async with conn.transaction():
             await conn.execute(
@@ -1948,13 +2123,11 @@ async def folder_confirm_submit_route(request: Request, path: str):
 
             edition_specs = []
             for r in new_rows:
-                result = results_by_path[r["rel_path"]]
                 edition_id = uuid.uuid4()
                 object_key = f"{edition_id}.mp4"
-                selection = _resolve_audio_selection(result, r["audio_signature"])
-                if selection is None:
-                    selection = _fallback_audio_selection(result)
-                audio_kind, audio_index, audio_external, audio_channels = selection
+                audio_kind, audio_index, audio_external, audio_channels = r[
+                    "audio_selection"
+                ]
                 external_audio_rel_path = (
                     relative_to_root(root, Path(audio_external))
                     if audio_kind == "external" and audio_external
@@ -2027,6 +2200,7 @@ async def folder_confirm_submit_route(request: Request, path: str):
                         subtitle_path=subtitle_path,
                         stereo_layout=stereo_layout,
                         external_audio_path=r["external_audio_rel_path"],
+                        audio_mode=audio_mode,
                     )
                 else:
                     await queries.enqueue_job(
@@ -2037,6 +2211,7 @@ async def folder_confirm_submit_route(request: Request, path: str):
                         source_path=r["rel_path"],
                         audio_stream_index=r["audio_stream_index"],
                         external_audio_path=r["external_audio_rel_path"],
+                        audio_mode=audio_mode,
                     )
 
             await queries.touch_title_changed(conn, title_id)

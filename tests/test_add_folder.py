@@ -2256,3 +2256,20 @@ async def test_the_second_pass_over_a_half_added_folder_adds_only_the_new_files(
     attached = db_stub.attach_episodes_to_title_calls[0]
     assert attached["title_id"] == "target-t1"
     assert {e["number"] for e in attached["episodes"]} == {4, 6, 7, 8, 9, 10, 11, 12}
+
+
+async def test_folder_copy_rejects_all_unproven_tracks_before_enqueuing(
+    web_client, monkeypatch, db_stub
+):
+    sample = _probe_returning("compatible.json")(None)
+    for track in sample["streams"]:
+        if track["codec_type"] == "audio":
+            track["codec_name"] = "flac"
+    monkeypatch.setattr(routes_folder, "probe", lambda path: sample)
+    async with web_client:
+        response = await web_client.post(
+            "/add-folder/Horimiya", data=_horimiya_form(audio_mode="copy")
+        )
+    assert response.status_code == 200
+    assert "cannot copy" in response.text.lower()
+    assert not db_stub.enqueue_job_calls

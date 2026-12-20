@@ -33,7 +33,8 @@
   </div>
 {% endif %}
 
-<form class="add-form" method="post" action="{{ form_action }}">
+<form class="add-form" method="post" action="{{ form_action }}" data-folder-audio>
+  <input type="hidden" name="folder_audio_snapshot" value="{{ folder_audio_snapshot }}">
   <input type="hidden" name="group" value="{{ active_index }}">
   {% if edition_mode %}<input type="hidden" name="edition_mode" value="1">{% endif %}
 
@@ -126,6 +127,16 @@
         </label>
       {% endfor %}
     </fieldset>
+  {% endif %}
+
+  {% include "partials/audio_mode.html" %}
+  <p class="audio-note">{{ t("folder.audio_mode.scope") }}</p>
+  {% if audio_copy_blocked %}
+    <ul class="audio-note" aria-label="{{ t('folder.audio_mode.copy_blocked') }}">
+      {% for row in rows if row.audio_copy_refusal %}
+        <li><a href="#folder-audio-row-{{ row.rel_path|urlencode }}">{{ row.name }}</a> · {{ t(row.audio_copy_refusal) }}</li>
+      {% endfor %}
+    </ul>
   {% endif %}
 
   <fieldset class="form-field radio-group">

@@ -272,5 +272,9 @@
   "add.audio_mode.copy_channels": "AAC must have one to six channels.",
   "add.audio_mode.copy_rate": "AAC must have a known sample rate of 48 kHz or less.",
   "add.audio_mode.video_stays": "The video stream stays unchanged.",
-  "failed.reason.audio_copy_incompatible": "The selected audio track can no longer be copied."
+  "failed.reason.audio_copy_incompatible": "The selected audio track can no longer be copied.",
+  "folder.audio_mode.copy_blocked": "Cannot copy the selected audio in all included episodes.",
+  "folder.audio_mode.stale": "The folder changed while this form was open. Reopen it to review the current files and tracks.",
+  "folder.audio_mode.scope": "The audio mode only applies to files that will be processed.",
+  "folder.audio_mode.reload": "Reopen folder"
 }

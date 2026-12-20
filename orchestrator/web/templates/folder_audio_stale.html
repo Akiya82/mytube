@@ -1,0 +1,6 @@
+{% extends "base.html" %}
+{% block heading %}{{ t("folder.heading") }}{% endblock %}
+{% block content %}
+  <p role="alert">{{ t("folder.audio_mode.stale") }}</p>
+  <a class="btn btn--primary" href="{{ retry_href }}">{{ t("folder.audio_mode.reload") }}</a>
+{% endblock %}

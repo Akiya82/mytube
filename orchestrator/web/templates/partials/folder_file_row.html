@@ -12,6 +12,10 @@
 <div
   class="folder-file-row{% if file.highlighted %} folder-file-row--highlighted{% endif %}"
   data-preview-path="{{ file.rel_path }}"
+  id="folder-audio-row-{{ file.rel_path|urlencode }}"
+  {% if not file.moved and not file.already_here %}
+  data-folder-audio-row
+  {% endif %}
 >
   {%- if file.already_here %}
   {# This file is already an episode of the very title this screen writes
@@ -39,6 +43,10 @@
   <div class="folder-file-row__meta">
     <span class="folder-file-row__name">{{ file.name }}</span>
     <p class="audio-note">{{ t("folder.file.raw_filename").format(name=file.name) }}</p>
+    {% if file.audio_copy_refusal %}<p class="audio-note">{{ t(file.audio_copy_refusal) }}</p>{% endif %}
+    {% for choice, reason in file.audio_copy_options.items() %}
+      <span hidden data-folder-copy-choice="{{ choice }}" data-folder-copy-reason="{{ t(reason) if reason else '' }}"></span>
+    {% endfor %}
 
     {% if file.number_missing %}
       <p class="audio-note">{{ t("folder.file.number_missing") }}</p>
