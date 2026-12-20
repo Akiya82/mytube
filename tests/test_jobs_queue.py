@@ -1122,3 +1122,15 @@ async def test_claim_order_matches_the_promised_positions(db_conn):
         claimed_order.append(claimed["id"])
 
     assert claimed_order == expected_order
+
+
+@pytest.mark.integration
+async def test_concurrent_retry_only_transitions_failed_edition_once(worker_conns):
+    first, second = worker_conns
+    _, edition_id = await _title_and_edition(first, "audio-retry-atomic")
+    await first.execute("UPDATE editions SET status='failed' WHERE id=$1", edition_id)
+    outcomes = await asyncio.gather(
+        queries.requeue_edition(first, edition_id),
+        queries.requeue_edition(second, edition_id),
+    )
+    assert sorted(outcomes) == [False, True]

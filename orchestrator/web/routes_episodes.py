@@ -220,24 +220,13 @@ async def retry_episode_route(episode_id: str, request: Request):
             return Response(status_code=404)
 
         edition_id = row["default_edition_id"]
-        last_job = await queries.last_job_for_edition(conn, edition_id)
-        if last_job is None:
-            return Response(status_code=404)
-
         async with conn.transaction():
-            await queries.enqueue_job(
-                conn,
-                kind=last_job["kind"],
-                title_id=row["title_id"],
-                edition_id=edition_id,
-                source_path=last_job["source_path"],
-                audio_stream_index=last_job["audio_stream_index"],
-                subtitle_kind=last_job["subtitle_kind"],
-                subtitle_stream_index=last_job["subtitle_stream_index"],
-                subtitle_path=last_job["subtitle_path"],
-                stereo_layout=last_job["stereo_layout"],
+            last_job = await queries.last_job_for_edition(conn, edition_id)
+            if last_job is None or not await queries.requeue_edition(conn, edition_id):
+                return Response(status_code=404)
+            await queries.enqueue_job_retry(
+                conn, last_job, title_id=row["title_id"], edition_id=edition_id
             )
-            await queries.requeue_edition(conn, edition_id)
 
     return RedirectResponse("/library", status_code=302)
 

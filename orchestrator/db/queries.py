@@ -1669,7 +1669,7 @@ async def mark_edition_started(conn: asyncpg.Connection, edition_id) -> None:
     )
 
 
-async def requeue_edition(conn: asyncpg.Connection, edition_id) -> None:
+async def requeue_edition(conn: asyncpg.Connection, edition_id) -> bool:
     """Put a 'failed' edition back to 'preparing' for a per-episode Retry
     -- the edition-scoped twin of requeue_title: clears
     failure_reason and started_at, the same two fields requeue_title
@@ -1699,11 +1699,13 @@ async def requeue_edition(conn: asyncpg.Connection, edition_id) -> None:
             """,
             edition_id,
         )
-        await conn.execute(
+        transitioned = await conn.fetchval(
             "UPDATE editions SET status = 'preparing', failure_reason = NULL, "
-            "started_at = NULL WHERE id = $1",
+            "started_at = NULL WHERE id = $1 AND status = 'failed' RETURNING id",
             edition_id,
         )
+        if transitioned is None:
+            return False
         if title_id is not None:
             await conn.execute(
                 "UPDATE titles SET status = 'preparing', failure_reason = NULL, "
@@ -1711,6 +1713,8 @@ async def requeue_edition(conn: asyncpg.Connection, edition_id) -> None:
                 title_id,
             )
             await touch_title_changed(conn, title_id)
+
+        return True
 
 
 async def episode_for_action(
@@ -3815,6 +3819,25 @@ async def enqueue_job(
     )
 
 
+async def enqueue_job_retry(conn: asyncpg.Connection, job, *, title_id, edition_id):
+    """Replay the operator's previous selections inside the retry transaction."""
+    return await enqueue_job(
+        conn,
+        kind=job["kind"],
+        title_id=title_id,
+        edition_id=edition_id,
+        source_path=job["source_path"],
+        audio_stream_index=job["audio_stream_index"],
+        subtitle_kind=job["subtitle_kind"],
+        subtitle_stream_index=job["subtitle_stream_index"],
+        subtitle_path=job["subtitle_path"],
+        stereo_layout=job["stereo_layout"],
+        external_audio_path=job.get("external_audio_path"),
+        audio_mode=job.get("audio_mode"),
+        make_default_when_ready=job.get("make_default_when_ready", False),
+    )
+
+
 async def claim_job(
     conn: asyncpg.Connection, *, kind: str, worker_name: str
 ) -> asyncpg.Record | None:
@@ -4210,7 +4233,7 @@ async def last_job_for_edition(
         """
         SELECT * FROM jobs
         WHERE edition_id = $1
-        ORDER BY created_at DESC
+        ORDER BY created_at DESC, id DESC
         LIMIT 1
         """,
         edition_id,

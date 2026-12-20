@@ -1461,23 +1461,28 @@ async def test_retry_queues_a_fresh_job_with_the_same_payload_as_the_failed_one(
         "subtitle_stream_index": 2,
         "subtitle_path": None,
         "stereo_layout": "sbs_full",
+        "audio_mode": "copy",
+        "external_audio_path": "dub.m4a",
+        "make_default_when_ready": True,
     }
     enqueued = []
     requeued = []
 
-    async def fake_last_job(conn, tid):
+    async def fake_last_job(conn, eid):
+        assert eid == edition_id
         return failed_job
 
     async def fake_enqueue(conn, **kwargs):
         enqueued.append(kwargs)
         return uuid.uuid4()
 
-    async def fake_requeue_title(conn, tid):
-        requeued.append(tid)
+    async def fake_requeue_edition(conn, eid):
+        requeued.append(eid)
+        return True
 
-    monkeypatch.setattr(queries, "last_job_for_title", fake_last_job, raising=False)
+    monkeypatch.setattr(queries, "last_job_for_edition", fake_last_job, raising=False)
     monkeypatch.setattr(queries, "enqueue_job", fake_enqueue, raising=False)
-    monkeypatch.setattr(queries, "requeue_title", fake_requeue_title, raising=False)
+    monkeypatch.setattr(queries, "requeue_edition", fake_requeue_edition, raising=False)
 
     async with client:
         resp = await client.post(f"/library/{title_id}/retry", follow_redirects=False)
@@ -1494,9 +1499,12 @@ async def test_retry_queues_a_fresh_job_with_the_same_payload_as_the_failed_one(
             "subtitle_stream_index": 2,
             "subtitle_path": None,
             "stereo_layout": "sbs_full",
+            "audio_mode": "copy",
+            "external_audio_path": "dub.m4a",
+            "make_default_when_ready": True,
         }
     ]
-    assert requeued == [title_id]
+    assert requeued == [edition_id]
 
 
 async def test_retry_refuses_a_title_that_is_not_failed(client, queries_stub):
