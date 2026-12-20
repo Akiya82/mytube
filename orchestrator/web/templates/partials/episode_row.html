@@ -74,6 +74,9 @@
       <span class="chip chip--refused">{{ t("failed.reason_prefix").format(reason=t(episode.edition_failure_reason or "failed.reason.unknown")) }}</span>
     {% endif %}
 
+    {% if episode.edition_status == "active" %}
+      {% with audio_edition=episode %}{% include "partials/audio_metadata.html" %}{% endwith %}
+    {% endif %}
     {% if not episode.job_stage and episode.size_bytes is not none and episode.duration_seconds is not none %}
       <span class="episode-row__detail">
         {{ episode.size_bytes | filesizeformat_binary }}

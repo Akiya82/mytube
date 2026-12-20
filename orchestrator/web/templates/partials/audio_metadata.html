@@ -1,0 +1,14 @@
+{% set mode_labels = {
+  "aac": "add.audio_mode.aac",
+  "ac3": "add.audio_mode.ac3",
+  "stereo": "add.audio_mode.stereo",
+  "copy": "add.audio_mode.copy",
+} %}
+{% if audio_edition %}
+  <p class="audio-note" data-stored-audio>
+    {{ t("add.audio_mode.label") }} ·
+    {{ t(mode_labels[audio_edition.audio_mode]) if audio_edition.audio_mode in mode_labels else t("audio.stored.unspecified") }} ·
+    {{ audio_edition.audio_codec or t("audio.stored.unknown") }} ·
+    {{ audio_edition.audio_channel_layout or t("audio.stored.unknown") }}
+  </p>
+{% endif %}

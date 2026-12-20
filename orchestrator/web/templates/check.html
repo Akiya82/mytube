@@ -22,6 +22,7 @@
 <p class="check-page__intro">{{ t("check.body") }}</p>
 
 {% if is_active %}
+  {% include "partials/audio_metadata.html" %}
   <video class="check-page__video" controls src="{{ address }}"></video>
   <p class="check-page__hairpin">{{ t("check.hairpin_note").format(address=address) }}</p>
   {% if layout_hint_key %}

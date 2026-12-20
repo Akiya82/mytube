@@ -617,8 +617,11 @@ _LIBRARY_ROW_COLUMNS = """
     t.started_at AS started_at, t.created_at AS created_at,
     sh.slug AS slug,
     e.id AS edition_id, e.size_bytes AS size_bytes,
+    e.episode_id AS film_episode_id,
+    (SELECT count(*) FROM editions e2 WHERE e2.episode_id = e.episode_id) AS film_edition_count,
     e.duration_seconds AS duration_seconds, e.width AS width, e.height AS height,
     e.audio_language AS audio_language, e.audio_title AS audio_title,
+            e.audio_mode, e.audio_codec, e.audio_channel_layout,
     e.audio_reencoded AS audio_reencoded, e.poster_key AS poster_key,
     e.source_path AS source_path,
     e.source_codec AS source_codec, e.subtitle_burned_language AS subtitle_burned_language,
@@ -827,6 +830,7 @@ async def episodes_for_library(
             e.duration_seconds AS duration_seconds,
             e.width AS width, e.height AS height,
             e.audio_language AS audio_language, e.audio_title AS audio_title,
+            e.audio_mode, e.audio_codec, e.audio_channel_layout,
             e.audio_reencoded AS audio_reencoded,
             e.source_codec AS source_codec,
             e.subtitle_burned_language AS subtitle_burned_language,
@@ -910,6 +914,7 @@ async def editions_for_library(
             e.duration_seconds AS duration_seconds,
             e.width AS width, e.height AS height,
             e.audio_language AS audio_language, e.audio_title AS audio_title,
+            e.audio_mode, e.audio_codec, e.audio_channel_layout,
             e.audio_reencoded AS audio_reencoded,
             e.source_codec AS source_codec,
             e.subtitle_burned_language AS subtitle_burned_language,
@@ -1466,7 +1471,10 @@ async def resolve_episode_slug(
             CASE WHEN $3::text IS NOT NULL THEN chosen.status ELSE def_edition.status END
                 AS edition_status,
             CASE WHEN $3::text IS NOT NULL THEN chosen.stereo_layout ELSE def_edition.stereo_layout END
-                AS stereo_layout
+                AS stereo_layout,
+            CASE WHEN $3::text IS NOT NULL THEN chosen.audio_mode ELSE def_edition.audio_mode END AS audio_mode,
+            CASE WHEN $3::text IS NOT NULL THEN chosen.audio_codec ELSE def_edition.audio_codec END AS audio_codec,
+            CASE WHEN $3::text IS NOT NULL THEN chosen.audio_channel_layout ELSE def_edition.audio_channel_layout END AS audio_channel_layout
         FROM winning_slug ws
         JOIN titles t ON t.id = ws.title_id
         JOIN LATERAL (
@@ -1518,7 +1526,8 @@ async def resolve_title_edition_slug(
             lowest.number AS number,
             e.id AS edition_id,
             e.status AS edition_status,
-            e.stereo_layout AS stereo_layout
+            e.stereo_layout AS stereo_layout,
+            e.audio_mode, e.audio_codec, e.audio_channel_layout
         FROM slug_history sh
         JOIN titles t ON t.id = sh.title_id
         JOIN LATERAL (

@@ -21,7 +21,8 @@
 
   `edition` carries the raw columns `queries.editions_for_library` fetches.
 #}
-{% set edition_address = public_base_url ~ "/v/" ~ row.slug ~ "/" ~ episode.number ~ (("/" ~ edition.slug) if (not edition.is_default and edition.slug) else "") %}
+{% set edition_path = "/" ~ row.slug ~ ("" if standalone_edition else "/" ~ episode.number) ~ (("/" ~ edition.slug) if edition.slug else "") %}
+{% set edition_address = public_base_url ~ "/v" ~ edition_path %}
 <li class="edition-row" data-edition-id="{{ edition.edition_id }}">
   <div class="edition-row__head">
     <span class="edition-row__slug">{{ edition.slug or "" }}</span>
@@ -30,6 +31,7 @@
       <span class="chip chip--neutral">{{ t("edition.badge.default") }}</span>
     {% endif %}
     {% if not edition.edition_status or edition.edition_status == "active" %}
+      {% with audio_edition=edition %}{% include "partials/audio_metadata.html" %}{% endwith %}
       {% if edition.size_bytes is not none and edition.duration_seconds is not none %}
         <span class="edition-row__detail">
           {{ edition.size_bytes | filesizeformat_binary }}
@@ -54,6 +56,9 @@
   </div>
 
   <div class="edition-row__actions">
+    {% if edition.edition_status == "active" %}
+      <a class="btn btn--ghost" href="/check{{ edition_path }}" data-control="edition-check">{{ t("library.cta.check") }}</a>
+    {% endif %}
     {% if edition.is_default %}
       <button
         type="button"

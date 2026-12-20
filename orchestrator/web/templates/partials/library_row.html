@@ -160,7 +160,7 @@
   {% endif %}
 </li>
 {% else %}
-<li class="library-row{% if row.title_status == 'failed' %} library-row--failed{% endif %}{% if row.is_series %} library-row--series{% endif %}" data-title-id="{{ row.title_id }}" data-row-status="{{ 'preparing' if row.is_series and row.job_stage else row.title_status }}"{% if row.job_stage %} data-job-stage="{{ row.job_stage }}"{% endif %} data-row-url="/library/{{ row.title_id }}/row"{% if row.title_status == "pending_delete" %} data-deadline="{{ (row.delete_at.timestamp() * 1000) | int }}"{% endif %}>
+<li class="library-row{% if row.title_status == 'failed' %} library-row--failed{% endif %}{% if row.is_series or row.film_editions %} library-row--series{% endif %}" data-title-id="{{ row.title_id }}" data-row-status="{{ 'preparing' if (row.is_series and row.job_stage) or row.film_edition_preparing else row.title_status }}"{% if row.job_stage %} data-job-stage="{{ row.job_stage }}"{% endif %} data-row-url="/library/{{ row.title_id }}/row"{% if row.title_status == "pending_delete" %} data-deadline="{{ (row.delete_at.timestamp() * 1000) | int }}"{% endif %}>
 {% if row.title_status == "failed" %}
   {# No thumbnail slot at all on a failed row: a failed add is heading
      for dismissal, not a future thumbnail, and the reclaimed width goes to
@@ -359,6 +359,20 @@
     </div>
   {% endif %}
 
+  {% if row.title_status == "active" %}
+    {% with audio_edition=row %}{% include "partials/audio_metadata.html" %}{% endwith %}
+  {% endif %}
+
+  {% if row.film_editions %}
+    <details class="edition-list episode-list" data-episode-id="{{ row.film_episode_id }}">
+      <summary>{{ chevron_down(cls="episode-list__chevron") }} {{ t("edition.list.summary").format(n=row.film_editions|length) }}</summary>
+      <ul class="edition-list__body">
+        {% for edition in row.film_editions %}
+          {% with standalone_edition=true %}{% include "partials/edition_row.html" %}{% endwith %}
+        {% endfor %}
+      </ul>
+    </details>
+  {% endif %}
   {% if row.is_series %}
     {# The series' own disclosure: a full-width flex child of this <li>
        (library-row--series above sets flex-wrap: wrap so it drops to a

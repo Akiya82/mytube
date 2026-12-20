@@ -768,3 +768,29 @@ async def test_the_consumer_sleeps_and_retries_when_the_queue_is_empty(build):
         await _until(lambda: len(calls["built"]) == 1)
 
     assert calls["built"][0][0] == "late-arrival"
+
+
+@pytest.mark.parametrize(
+    "second_audio",
+    [
+        {"audio_codec": "ac3", "audio_channel_layout": "5.1"},
+        {"audio_codec": "aac", "audio_channel_layout": "stereo"},
+        {"audio_codec": "aac", "audio_channel_layout": "5.1"},
+    ],
+)
+async def test_stored_audio_variants_keep_playlist_segments(
+    build, caplog, second_audio
+):
+    state, calls = build
+    state["members"] = [
+        _member(1, audio_codec="aac", audio_channel_layout="5.1"),
+        _member(2, **second_audio),
+    ]
+    with caplog.at_level("INFO"):
+        await _run()
+    assert _outcomes(calls) == ["done"]
+    _, mode, artifacts = calls["built"][0]
+    assert mode == "hls"
+    assert [artifact["position"] for artifact in artifacts] == [1, 2]
+    differs = second_audio != {"audio_codec": "aac", "audio_channel_layout": "5.1"}
+    assert ("joins members that differ" in caplog.text) == differs

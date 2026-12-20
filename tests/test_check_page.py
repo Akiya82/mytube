@@ -432,9 +432,12 @@ async def test_film_check_page_unaffected_for_a_one_episode_title(client, querie
     """
     title_id = uuid.uuid4()
     episode_id = uuid.uuid4()
-    queries_stub.title_edition_resolved[("mushoku-tensei-movie", "dub-en")] = (
-        _episode_row(title_id=title_id, episode_id=episode_id, number=1)
-    )
+    queries_stub.title_edition_resolved[("mushoku-tensei-movie", "dub-en")] = {
+        **_episode_row(title_id=title_id, episode_id=episode_id, number=1),
+        "audio_codec": "aac",
+        "audio_mode": "aac",
+        "audio_channel_layout": "5.1",
+    }
     queries_stub.episode_with_title_by_id[episode_id] = {
         "episode_id": episode_id,
         "episode_status": "active",
@@ -450,6 +453,9 @@ async def test_film_check_page_unaffected_for_a_one_episode_title(client, querie
         resp = await client.get("/check/mushoku-tensei-movie/dub-en")
 
     assert resp.status_code == 200
+    assert 'src="https://mytube.example/v/mushoku-tensei-movie/dub-en"' in resp.text
+    assert "AAC 5.1" in resp.text
+    assert "5.1" in resp.text
     assert "Mushoku Tensei Movie 1 (dub-en)" in resp.text
     # A one-episode title's nav never renders -- there is nothing
     # to walk to.

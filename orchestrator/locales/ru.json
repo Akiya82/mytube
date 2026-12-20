@@ -276,5 +276,7 @@
   "folder.audio_mode.copy_blocked": "Нельзя скопировать выбранный звук во всех включённых эпизодах.",
   "folder.audio_mode.stale": "Папка изменилась после открытия формы. Откройте её заново и проверьте список файлов и дорожек.",
   "folder.audio_mode.scope": "Режим звука применяется к файлам, которые будут обработаны.",
-  "folder.audio_mode.reload": "Открыть папку заново"
+  "folder.audio_mode.reload": "Открыть папку заново",
+  "audio.stored.unspecified": "Не указан",
+  "audio.stored.unknown": "Неизвестно"
 }

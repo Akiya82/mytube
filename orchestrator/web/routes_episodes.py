@@ -806,6 +806,7 @@ async def _render_episode_check(
     number: int,
     edition_slug: str | None,
     resolved,
+    unnumbered: bool = False,
 ) -> Response:
     """Shared body of both routes below -- an episode's own check page, or
     an edition's, reached one path segment apart. Mirrors
@@ -825,7 +826,9 @@ async def _render_episode_check(
     library = await queries.library_row(conn, resolved["title_id"])
     episode_count = library["episode_count"] if library is not None else 1
 
-    address = f"{settings.public_base_url}/v/{slug}/{number}"
+    address = f"{settings.public_base_url}/v/{slug}"
+    if not unnumbered:
+        address += f"/{number}"
     if edition_slug is not None:
         address += f"/{edition_slug}"
 
@@ -856,6 +859,7 @@ async def _render_episode_check(
     return render(
         request,
         "check.html",
+        audio_edition=resolved,
         title_name=title_name,
         heading_kind="edition" if edition_slug is not None else "episode",
         episode_number=number,
@@ -912,6 +916,7 @@ async def check_episode_route(slug: str, segment: str, request: Request):
             number=number,
             edition_slug=edition_slug,
             resolved=resolved,
+            unnumbered=address.number is None,
         )
 
 

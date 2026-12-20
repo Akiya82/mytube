@@ -3634,3 +3634,33 @@ async def test_move_then_renumber_the_same_episode_every_address_it_ever_had_sti
     assert new_number is not None
     assert new_number["episode_id"] == episode_id
     assert new_number["edition_id"] == source_edition_id
+
+
+async def test_standalone_alternate_audio_edition_is_discoverable(client, queries_stub):
+    title_id = uuid.uuid4()
+    episode_id = uuid.uuid4()
+    row = _row(
+        title_id=title_id,
+        title_status="active",
+        slug="movie",
+        episode_count=1,
+        film_episode_id=episode_id,
+        film_edition_count=2,
+    )
+    queries_stub.rows = [row]
+    queries_stub.row_by_id[title_id] = row
+    queries_stub.editions_by_episode[episode_id] = [
+        _edition(episode_id=episode_id, is_default=True),
+        {
+            **_edition(episode_id=episode_id, is_default=False, slug="surround"),
+            "audio_codec": "ac3",
+            "audio_mode": "ac3",
+            "audio_channel_layout": "5.1(side)",
+        },
+    ]
+    async with client:
+        for path in ("/library", f"/library/{title_id}/row"):
+            response = await client.get(path)
+            assert 'href="/check/movie/surround"' in response.text
+            assert "/v/movie/surround" in response.text
+            assert "5.1(side)" in response.text

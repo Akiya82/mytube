@@ -869,7 +869,16 @@ async def _attach_series_episodes(
         for episode in episodes
         if (episode.get("edition_count") or 1) > 1
     ]
-    raw_editions = await queries.editions_for_library(conn, multi_edition_episode_ids)
+    film_edition_ids = [
+        row["film_episode_id"]
+        for row in rows
+        if not row.get("is_series")
+        and row.get("film_episode_id")
+        and (row.get("film_edition_count") or 0) > 1
+    ]
+    raw_editions = await queries.editions_for_library(
+        conn, multi_edition_episode_ids + film_edition_ids
+    )
     editions_by_episode = _group_editions_by_episode(raw_editions)
     for episodes in episodes_by_title.values():
         for episode in episodes:
@@ -878,6 +887,11 @@ async def _attach_series_episodes(
     for row in rows:
         episodes = episodes_by_title.get(row["title_id"], [])
         row["episodes"] = episodes
+        film_editions = editions_by_episode.get(row.get("film_episode_id"), [])
+        row["film_editions"] = film_editions
+        row["film_edition_preparing"] = any(
+            edition.get("edition_status") == "preparing" for edition in film_editions
+        )
         if apply_default_open and row.get("is_series"):
             row["episode_list_default_open"] = any(
                 ep.get("job_stage") or ep.get("failed") for ep in episodes
@@ -1273,6 +1287,7 @@ async def check_page_route(slug: str, request: Request):
     return render(
         request,
         "check.html",
+        audio_edition=row,
         title_name=title_name,
         address=address,
         is_active=resolved["status"] == "active",

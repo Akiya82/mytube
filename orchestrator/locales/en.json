@@ -276,5 +276,7 @@
   "folder.audio_mode.copy_blocked": "Cannot copy the selected audio in all included episodes.",
   "folder.audio_mode.stale": "The folder changed while this form was open. Reopen it to review the current files and tracks.",
   "folder.audio_mode.scope": "The audio mode only applies to files that will be processed.",
-  "folder.audio_mode.reload": "Reopen folder"
+  "folder.audio_mode.reload": "Reopen folder",
+  "audio.stored.unspecified": "Unspecified",
+  "audio.stored.unknown": "Unknown"
 }
