@@ -133,8 +133,10 @@
   <p class="audio-note">{{ t("folder.audio_mode.scope") }}</p>
   {% if audio_copy_blocked %}
     <ul class="audio-note" aria-label="{{ t('folder.audio_mode.copy_blocked') }}">
-      {% for row in rows if row.audio_copy_refusal %}
-        <li><a href="#folder-audio-row-{{ row.rel_path|urlencode }}">{{ row.name }}</a> · {{ t(row.audio_copy_refusal) }}</li>
+      {% for row in rows %}
+        {% if row.audio_copy_refusal %}
+          <li><a href="#folder-audio-row-{{ loop.index0 }}">{{ row.name }}</a> · {{ t(row.audio_copy_refusal) }}</li>
+        {% endif %}
       {% endfor %}
     </ul>
   {% endif %}

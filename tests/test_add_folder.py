@@ -2272,4 +2272,8 @@ async def test_folder_copy_rejects_all_unproven_tracks_before_enqueuing(
         )
     assert response.status_code == 200
     assert "cannot copy" in response.text.lower()
+    for index in range(3):
+        fragment = f"folder-audio-row-{index}"
+        assert f'href="#{fragment}"' in response.text
+        assert f'id="{fragment}"\n  tabindex="-1"' in response.text
     assert not db_stub.enqueue_job_calls

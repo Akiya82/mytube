@@ -12,7 +12,8 @@
 <div
   class="folder-file-row{% if file.highlighted %} folder-file-row--highlighted{% endif %}"
   data-preview-path="{{ file.rel_path }}"
-  id="folder-audio-row-{{ file.rel_path|urlencode }}"
+  id="folder-audio-row-{{ index }}"
+  tabindex="-1"
   {% if not file.moved and not file.already_here %}
   data-folder-audio-row
   {% endif %}
