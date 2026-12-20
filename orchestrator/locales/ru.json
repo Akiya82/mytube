@@ -257,5 +257,20 @@
   "track.external.duration_warning": "Разница по длительности {seconds} с, возможна рассинхронизация.",
   "track.external.label": "{folder} - {language} ({codec})",
   "track.kind.full": "Полные субтитры",
-  "track.kind.signs_only": "Только надписи"
+  "track.kind.signs_only": "Только надписи",
+  "add.audio_mode.label": "Режим звука",
+  "add.audio_mode.aac": "AAC 5.1",
+  "add.audio_mode.ac3": "AC-3",
+  "add.audio_mode.stereo": "Стерео (AAC)",
+  "add.audio_mode.copy": "Копировать дорожку",
+  "add.audio_mode.ac3_hint": "Для воспроизведения AC-3 нужен декодер AC-3.",
+  "add.audio_mode.stereo_hint": "Стерео сводит многоканальный звук в два канала.",
+  "add.audio_mode.validate": "Проверить аудиодорожку",
+  "add.audio_mode.copy_unprobed": "Перед копированием проверьте выбранную дорожку.",
+  "add.audio_mode.copy_codec": "Этот кодек не поддерживает копирование для воспроизведения.",
+  "add.audio_mode.copy_profile": "Скопировать можно только профиль AAC-LC.",
+  "add.audio_mode.copy_channels": "У AAC должно быть от одного до шести каналов.",
+  "add.audio_mode.copy_rate": "У AAC должна быть известна частота не выше 48 кГц.",
+  "add.audio_mode.video_stays": "Видеодорожка останется без изменений.",
+  "failed.reason.audio_copy_incompatible": "Выбранную аудиодорожку больше нельзя скопировать."
 }

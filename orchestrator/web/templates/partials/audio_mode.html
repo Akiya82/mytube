@@ -1,0 +1,23 @@
+<fieldset class="form-field radio-group" data-audio-mode>
+  <legend class="form-field__label">{{ t("add.audio_mode.label") }}</legend>
+  <input type="hidden" name="audio_mode_form" value="1">
+  {% for value, label in [
+    ("aac", "add.audio_mode.aac"), ("ac3", "add.audio_mode.ac3"),
+    ("stereo", "add.audio_mode.stereo"), ("copy", "add.audio_mode.copy"),
+  ] %}
+    <label class="radio-group__option">
+      <input type="radio" name="audio_mode" value="{{ value }}"
+        {% if value == selected_audio_mode and (value != "copy" or not selected_copy_reason) %}checked{% endif %}
+        {% if value == "copy" and selected_copy_reason %}disabled{% endif %}
+        {% if value == "copy" %}aria-describedby="audio-copy-reason"{% endif %}
+        required>
+      <span>{{ t(label) }}</span>
+    </label>
+  {% endfor %}
+  <p class="audio-note">{{ t("add.audio_mode.ac3_hint") }}</p>
+  <p class="audio-note">{{ t("add.audio_mode.stereo_hint") }}</p>
+  <p id="audio-copy-reason" class="audio-note" data-audio-copy-reason aria-live="polite">{{ t(selected_copy_reason) if selected_copy_reason else "" }}</p>
+  {% if audio_mode_error and audio_mode_error != selected_copy_reason %}
+    <p class="audio-note" role="alert">{{ t(audio_mode_error) }}</p>
+  {% endif %}
+</fieldset>

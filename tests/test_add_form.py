@@ -1393,6 +1393,7 @@ async def test_convert_payload_carries_only_the_operators_choices(post_client, d
         "stereo_layout",
         "external_audio_path",
         "make_default_when_ready",
+        "audio_mode",
     }
 
 
@@ -1533,3 +1534,21 @@ def test_required_free_bytes_not_already_correct_fails_just_above_source_free():
     source_size = 20 * 1024 * 1024
     free_space = source_size + 1024  # just above the source, nowhere near double
     assert free_space < required_free_bytes(source_size, already_correct=False)
+
+
+async def test_marked_add_queues_the_selected_audio_mode(post_client, db_stub):
+    async with post_client:
+        response = await _post_add(
+            post_client, add="1", audio_mode_form="1", audio_mode="stereo"
+        )
+    assert response.status_code == 302
+    assert db_stub.enqueue_job_calls[0]["audio_mode"] == "stereo"
+
+
+async def test_marked_add_needs_an_audio_mode_and_an_explicit_action(
+    post_client, db_stub
+):
+    async with post_client:
+        response = await _post_add(post_client, audio_mode_form="1")
+    assert response.status_code == 400
+    assert not db_stub.enqueue_job_calls

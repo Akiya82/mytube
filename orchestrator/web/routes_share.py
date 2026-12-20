@@ -31,9 +31,14 @@ from fastapi import APIRouter, Request
 from fastapi.responses import RedirectResponse, Response
 
 from mytube_media.compat import (
+    AUDIO_MODES,
     DURATION_MISMATCH_THRESHOLD_SECONDS,
+    AudioTrack,
     ProbeError,
     analyze,
+    can_upload_audio_copy,
+    copy_refusal,
+    default_audio_mode,
     duration_gap_seconds,
     external_audio_track,
     moov_before_mdat,
@@ -252,11 +257,21 @@ def _unreachable_response(request: Request, status_code: int):
     )
 
 
-async def _render_add_form(request: Request, target: Path, rel_path: str):
+async def _render_add_form(
+    request: Request,
+    target: Path,
+    rel_path: str,
+    *,
+    submitted=None,
+    selected_audio: AudioTrack | None = None,
+    audio_mode_error: str | None = None,
+    status_code: int = 200,
+):
     """The verdict, the tracks, the address, and whether this exact source
     has been added before. `ffprobe` runs once, right here, for this one
     file.
     """
+    submitted = submitted or {}
     settings = get_settings()
     entry_name = target.name
     # Recognised once, up front -- the name field, the episode
@@ -370,6 +385,8 @@ async def _render_add_form(request: Request, target: Path, rel_path: str):
                             *candidate.folder_segments,
                         ),
                         "codec": probed.codec,
+                        "copy_refusal": copy_refusal(probed),
+                        "default_audio_mode": default_audio_mode(probed),
                         "duration_warning": (
                             gap is not None
                             and gap > DURATION_MISMATCH_THRESHOLD_SECONDS
@@ -427,7 +444,9 @@ async def _render_add_form(request: Request, target: Path, rel_path: str):
         # past this point.
         mode = "new"
         target_episode_id = None
-        raw_target_episode = request.query_params.get("target_episode_id")
+        raw_target_episode = submitted.get(
+            "target_episode_id", request.query_params.get("target_episode_id")
+        )
         if raw_target_episode:
             try:
                 parsed_episode_id = uuid.UUID(raw_target_episode)
@@ -443,7 +462,9 @@ async def _render_add_form(request: Request, target: Path, rel_path: str):
 
         target_title_id = None
         if mode != "edition":
-            raw_target_title = request.query_params.get("target_title_id")
+            raw_target_title = submitted.get(
+                "target_title_id", request.query_params.get("target_title_id")
+            )
             if (
                 raw_target_title
                 and title_match is not None
@@ -492,7 +513,10 @@ async def _render_add_form(request: Request, target: Path, rel_path: str):
                 conn, verdict.duration_seconds, settings
             )
 
-    reuse_confirmed = request.query_params.get("confirm_reuse") == "1"
+    reuse_confirmed = (
+        submitted.get("confirm_reuse") == "true"
+        or request.query_params.get("confirm_reuse") == "1"
+    )
 
     try:
         size_bytes = await asyncio.to_thread(lambda: target.stat().st_size)
@@ -501,7 +525,34 @@ async def _render_add_form(request: Request, target: Path, rel_path: str):
     if verdict is not None and verdict.size_bytes:
         size_bytes = verdict.size_bytes
 
-    already_correct = verdict.already_correct if verdict is not None else False
+    if selected_audio is None and verdict is not None:
+        selected_audio = next(
+            (
+                track
+                for track in verdict.tracks
+                if track.index == verdict.default_track_index
+            ),
+            None,
+        )
+    submitted_mode = submitted.get("audio_mode")
+    selected_mode = (
+        submitted_mode
+        if submitted_mode in AUDIO_MODES
+        else default_audio_mode(selected_audio)
+        if selected_audio
+        else "aac"
+    )
+    selected_copy_reason = copy_refusal(selected_audio)
+    already_correct = (
+        selected_mode == "copy"
+        and selected_copy_reason is None
+        and selected_audio is not None
+        and selected_audio.external_path is None
+        and probe_json is not None
+        and can_upload_audio_copy(
+            probe_json, selected_audio.index, moov_first=moov_first
+        )
+    )
     free_bytes = await asyncio.to_thread(
         lambda: shutil.disk_usage(settings.work_dir).free
     )
@@ -563,6 +614,17 @@ async def _render_add_form(request: Request, target: Path, rel_path: str):
     return render(
         request,
         "add_form.html",
+        status_code=status_code,
+        submitted=submitted,
+        selected_audio=selected_audio,
+        selected_audio_mode=selected_mode,
+        selected_audio_choice=submitted.get("audio_choice")
+        or (f"embedded:{verdict.default_track_index}" if verdict else ""),
+        selected_subtitle_choice=submitted.get("subtitle_choice", "none"),
+        selected_copy_reason=selected_copy_reason,
+        audio_mode_error=audio_mode_error,
+        copy_refusal=copy_refusal,
+        default_audio_mode=default_audio_mode,
         entry_name=entry_name,
         recognised=recognised,
         rel_path=rel_path,

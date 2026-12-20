@@ -257,5 +257,20 @@
   "track.external.duration_warning": "Duration differs by {seconds} s, possible desync.",
   "track.external.label": "{folder} - {language} ({codec})",
   "track.kind.full": "Full subtitles",
-  "track.kind.signs_only": "Signs only"
+  "track.kind.signs_only": "Signs only",
+  "add.audio_mode.label": "Audio mode",
+  "add.audio_mode.aac": "AAC 5.1",
+  "add.audio_mode.ac3": "AC-3",
+  "add.audio_mode.stereo": "Stereo (AAC)",
+  "add.audio_mode.copy": "Copy track",
+  "add.audio_mode.ac3_hint": "AC-3 playback requires an AC-3 decoder.",
+  "add.audio_mode.stereo_hint": "Stereo mixes multichannel sound into two channels.",
+  "add.audio_mode.validate": "Validate audio track",
+  "add.audio_mode.copy_unprobed": "Validate the selected track before copying.",
+  "add.audio_mode.copy_codec": "This codec cannot be copied for playback.",
+  "add.audio_mode.copy_profile": "Only AAC-LC can be copied.",
+  "add.audio_mode.copy_channels": "AAC must have one to six channels.",
+  "add.audio_mode.copy_rate": "AAC must have a known sample rate of 48 kHz or less.",
+  "add.audio_mode.video_stays": "The video stream stays unchanged.",
+  "failed.reason.audio_copy_incompatible": "The selected audio track can no longer be copied."
 }

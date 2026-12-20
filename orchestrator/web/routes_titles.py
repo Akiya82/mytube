@@ -40,6 +40,7 @@ enumeration on a cold cache run bare stops both for its whole duration.
 """
 
 import asyncio
+import shutil
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -48,6 +49,7 @@ from botocore.exceptions import ClientError
 from fastapi import APIRouter, Form, Request
 from fastapi.responses import RedirectResponse, Response
 
+from mytube_media import compat
 from mytube_media.compat import ProbeError, audio_tracks, external_audio_track, probe
 from mytube_media.share import ShareEscape, relative_to_root, safe_join
 from mytube_media.stereo3d import LAYOUTS as STEREO_LAYOUTS
@@ -64,6 +66,7 @@ from orchestrator.media.add import (
     parse_subtitle_choice,
     plan_edition_slug,
     plan_slug,
+    required_free_bytes,
 )
 from orchestrator.reaper import reap_once
 from orchestrator.slugs import EditionSlugRefused, SlugError
@@ -77,6 +80,7 @@ from orchestrator.web.routes_episodes import cancel_never_active_episode
 from orchestrator.web.routes_share import (
     _folder_segments_relative_to,
     _href,
+    _render_add_form,
     _resolve_share_path,
     _unreachable_response,
 )
@@ -167,6 +171,9 @@ async def add_confirm_route(
     name: str = Form(""),
     slug: str = Form(""),
     audio_choice: str = Form(...),
+    audio_mode: str | None = Form(None),
+    audio_mode_form: str | None = Form(None),
+    validate_audio: str | None = Form(None),
     stereo_layout: str = Form("2d"),
     subtitle_choice: str = Form("none"),
     subtitle_manual_path: str = Form(""),
@@ -194,6 +201,14 @@ async def add_confirm_route(
     settings = get_settings()
     root = Path(settings.share_root)
     is_convert = convert is not None
+    if audio_mode is not None and audio_mode not in compat.AUDIO_MODES:
+        return _unreachable_response(request, status_code=400)
+    if (
+        audio_mode_form
+        and validate_audio is None
+        and (audio_mode is None or (add is None) == (convert is None))
+    ):
+        return _unreachable_response(request, status_code=400)
 
     # `rel_path` is the identity the "already added" chip and the
     # duplicate-detection query both key on -- derived from the validated
@@ -274,7 +289,48 @@ async def add_confirm_route(
             return _unreachable_response(request, status_code=400)
         external_audio_rel_path = relative_to_root(root, audio_target)
         audio_index = None
-        audio_channels = probed_external.channels
+        selected = probed_external
+        audio_channels = selected.channels
+
+    resolved_audio_mode = audio_mode or compat.default_audio_mode(selected)
+    refusal = compat.copy_refusal(selected) if resolved_audio_mode == "copy" else None
+    if validate_audio is not None or refusal:
+        return await _render_add_form(
+            request,
+            target,
+            rel_path,
+            submitted=await request.form(),
+            selected_audio=selected,
+            audio_mode_error=refusal,
+            status_code=400 if refusal and validate_audio is None else 200,
+        )
+
+    if audio_mode_form and not is_convert:
+        verdict = compat.analyze(probe_json, selected_audio_index=audio_index)
+        if not verdict.eligible:
+            return _unreachable_response(request, status_code=400)
+        direct = (
+            resolved_audio_mode == "copy"
+            and external_audio_rel_path is None
+            and await asyncio.to_thread(compat.moov_before_mdat, target)
+            and compat.can_upload_audio_copy(
+                probe_json, selected.index, moov_first=True
+            )
+        )
+        source_size = (
+            verdict.size_bytes or (await asyncio.to_thread(target.stat)).st_size
+        )
+        free = (await asyncio.to_thread(shutil.disk_usage, settings.work_dir)).free
+        if free < required_free_bytes(source_size, already_correct=direct):
+            return await _render_add_form(
+                request,
+                target,
+                rel_path,
+                submitted=await request.form(),
+                selected_audio=selected,
+                audio_mode_error="reason.storage_full",
+                status_code=400,
+            )
 
     clean_subtitle_kind = "none"
     clean_subtitle_stream_index: int | None = None
@@ -492,6 +548,7 @@ async def add_confirm_route(
                     stereo_layout=stereo_layout,
                     external_audio_path=external_audio_rel_path,
                     make_default_when_ready=make_default_when_ready,
+                    audio_mode=resolved_audio_mode,
                 )
             else:
                 await queries.enqueue_job(
@@ -503,6 +560,7 @@ async def add_confirm_route(
                     audio_stream_index=audio_index,
                     external_audio_path=external_audio_rel_path,
                     make_default_when_ready=make_default_when_ready,
+                    audio_mode=resolved_audio_mode,
                 )
 
     return RedirectResponse("/library", status_code=302)
