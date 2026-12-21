@@ -386,6 +386,49 @@ async def test_poster_key_set_after_successful_add(client, raw_conn, clips):
     assert edition["poster_key"] is not None
 
 
+@pytest.mark.parametrize(
+    ("duration", "black_seconds", "visible"),
+    [(3, 1, True), (60, 14.5, True), (3, 3, False)],
+)
+def test_poster_skips_black_opening_and_keeps_all_dark_fallback(
+    tmp_path, duration, black_seconds, visible
+):
+    source = tmp_path / "dark opening.mp4"
+    poster = tmp_path / "poster.jpg"
+    _run_ffmpeg(
+        [
+            "-f",
+            "lavfi",
+            "-i",
+            f"color=white:size=64x64:rate=4:duration={duration}",
+            "-vf",
+            f"drawbox=color=black:t=fill:enable='lt(t,{black_seconds})'",
+            "-c:v",
+            "mpeg4",
+            str(source),
+        ]
+    )
+
+    remux_module.extract_poster(source, poster, duration_seconds=duration, timeout=15)
+
+    pixels = subprocess.check_output(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-i",
+            str(poster),
+            "-pix_fmt",
+            "gray",
+            "-f",
+            "rawvideo",
+            "-",
+        ]
+    )
+    assert pixels
+    assert (max(pixels) > 200) is visible
+
+
 async def test_poster_extraction_failure_still_ends_active_with_null_poster_key(
     client, raw_conn, clips, monkeypatch
 ):

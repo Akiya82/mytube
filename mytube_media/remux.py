@@ -27,6 +27,8 @@ command is built.
 """
 
 import subprocess
+from pathlib import Path
+from time import monotonic
 
 from mytube_media.compat import AudioPlan, stored_audio_codec
 
@@ -48,6 +50,7 @@ POSTER_WIDTH = 640
 POSTER_FRACTION = 0.1
 POSTER_MAX_SECONDS = 60.0
 POSTER_FALLBACK_SECONDS = 5.0
+POSTER_SEARCH_SECONDS = 8.0
 
 
 class RemuxError(Exception):
@@ -194,26 +197,74 @@ def poster_timestamp(duration_seconds: float | None) -> float:
     return min(duration_seconds * POSTER_FRACTION, POSTER_MAX_SECONDS)
 
 
-def build_poster_command(source, destination, *, at_seconds: float) -> list[str]:
+def build_poster_command(
+    source, destination, *, at_seconds: float, skip_black: bool = False
+) -> list[str]:
     """Seek with `-ss` *before* `-i` -- ffmpeg can then seek directly to
     the nearest keyframe instead of decoding every frame from the start,
     which matters on an eight-gigabyte source. Takes exactly one frame,
     scales to `POSTER_WIDTH` wide preserving aspect ratio, writes a JPEG
     (the destination's own extension picks the encoder).
     """
+    filters = f"scale={POSTER_WIDTH}:-1"
+    if skip_black:
+        # Sample four frames per second. A frame needs visible detail in
+        # its brightest tenth so small highlights do not win over a fade.
+        filters = (
+            f"fps=4,{filters},format=yuv420p,signalstats,"
+            "metadata=mode=select:key=lavfi.signalstats.YHIGH:"
+            "value=28:function=greater"
+        )
     return [
         "ffmpeg",
         "-y",
         "-ss",
         str(at_seconds),
+        *(["-t", str(POSTER_SEARCH_SECONDS)] if skip_black else []),
         "-i",
         str(source),
+        "-map",
+        "0:V:0",
         "-frames:v",
         "1",
         "-vf",
-        f"scale={POSTER_WIDTH}:-1",
+        filters,
         str(destination),
     ]
+
+
+def extract_poster(
+    source: Path, destination: Path, *, duration_seconds: float | None, timeout: float
+) -> None:
+    """Scan near the usual poster timestamp, then try a later bounded seek."""
+    at_seconds = poster_timestamp(duration_seconds)
+    positions = [at_seconds]
+    later = min((duration_seconds or 0) / 4, POSTER_MAX_SECONDS)
+    if later > at_seconds + POSTER_SEARCH_SECONDS:
+        positions.append(later)
+
+    deadline = monotonic() + timeout
+    for position in positions:
+        destination.unlink(missing_ok=True)
+        try:
+            run_ffmpeg(
+                build_poster_command(
+                    source, destination, at_seconds=position, skip_black=True
+                ),
+                timeout=timeout / 3,
+            )
+        except RemuxError:
+            continue
+        if destination.is_file() and destination.stat().st_size:
+            return
+
+    # Entirely dark clips and clips too short to sample still get the
+    # same single-frame fallback as before.
+    destination.unlink(missing_ok=True)
+    run_ffmpeg(
+        build_poster_command(source, destination, at_seconds=at_seconds),
+        timeout=max(0.0, deadline - monotonic()),
+    )
 
 
 def run_ffmpeg(argv: list[str], *, timeout: float) -> None:

@@ -584,12 +584,12 @@ async def process_add(pool: asyncpg.Pool, job: AddJob) -> None:
                 await asyncio.to_thread(scratch_video.unlink)
 
         try:
-            at_seconds = remux.poster_timestamp(verdict.duration_seconds)
-            poster_cmd = remux.build_poster_command(
-                source, scratch_poster, at_seconds=at_seconds
-            )
             await asyncio.to_thread(
-                remux.run_ffmpeg, poster_cmd, timeout=POSTER_TIMEOUT_SECONDS
+                remux.extract_poster,
+                source,
+                scratch_poster,
+                duration_seconds=verdict.duration_seconds,
+                timeout=POSTER_TIMEOUT_SECONDS,
             )
             candidate_poster_key = f"{job.edition_id}.jpg"
             await _upload(

@@ -604,19 +604,17 @@ async def _process_job(
 
         # A poster extracted from the output, not the source: the output
         # is what the edition actually is, on local disk, carrying the
-        # burned subtitles and the final geometry. Same timestamp helper
-        # and command builder the as-is path already uses; a
-        # poster that will not extract must never fail a conversion,
-        # exactly as it never fails an add.
+        # burned subtitles and the final geometry. Like Add, a failed
+        # poster extraction leaves the completed video playable.
         scratch_poster = job_scratch / "poster.jpg"
         poster_key: str | None = None
         try:
-            at_seconds = remux.poster_timestamp(output_verdict.duration_seconds)
-            poster_cmd = remux.build_poster_command(
-                destination, scratch_poster, at_seconds=at_seconds
-            )
             await asyncio.to_thread(
-                remux.run_ffmpeg, poster_cmd, timeout=POSTER_TIMEOUT_SECONDS
+                remux.extract_poster,
+                destination,
+                scratch_poster,
+                duration_seconds=output_verdict.duration_seconds,
+                timeout=POSTER_TIMEOUT_SECONDS,
             )
             candidate_poster_key = f"{job['edition_id']}.jpg"
             await asyncio.to_thread(
