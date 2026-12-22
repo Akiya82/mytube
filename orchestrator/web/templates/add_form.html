@@ -310,6 +310,9 @@
       {% if convert_estimate_seconds %}
         <p class="cost-line">{{ t("convert.estimate").format(time=convert_estimate_seconds | humanize_seconds(t)) }}</p>
       {% endif %}
+      {% if can_convert %}
+        <p class="cost-line">{{ t("convert.scratch_check") }}</p>
+      {% endif %}
     </div>
   {% endif %}
 
@@ -318,23 +321,25 @@
      describes an action the page is not offering. --- #}
   {% if verdict is not none and verdict.eligible %}
     <p class="cost-line">{{ t("add.estimate").format(size=size_bytes | filesizeformat_binary, time=estimate_seconds | humanize_seconds(t)) }}</p>
+    {% set scratch_space = t("add.scratch_space").format(required=add_required_bytes | filesizeformat_binary, free=add_free_bytes | filesizeformat_binary) %}
     {% if not_enough_space %}
       <div class="banner banner--error" role="alert">
         {{ warning(cls="banner__icon") }}
         <div class="banner__text">
-          <p class="banner__body">{{ t("reason.storage_full") }}</p>
+          <p class="banner__body">{{ t("add.scratch_space_low") }} {{ scratch_space }}</p>
         </div>
       </div>
+    {% else %}
+      <p class="cost-line">{{ scratch_space }}</p>
     {% endif %}
   {% endif %}
 
   {# --- Two actions -- exactly one is the filled primary at any time. --- #}
   <div class="add-form__actions">
     {% if verdict is not none and verdict.eligible %}
-      <button type="submit" name="add" value="1" class="btn btn--primary"{% if not can_add %} disabled aria-disabled="true"{% endif %}>{{ t("add.cta.primary") }}</button>
-      {% if verdict is not none %}
-        <button type="submit" name="convert" value="1" class="btn btn--secondary"{% if not can_convert %} disabled aria-disabled="true"{% endif %}>{{ t("add.cta.convert") }}</button>
-      {% endif %}
+      {% set convert_primary = not_enough_space and can_convert %}
+      <button type="submit" name="add" value="1" class="btn {{ 'btn--secondary' if convert_primary else 'btn--primary' }}"{% if not can_add %} disabled aria-disabled="true"{% endif %}>{{ t("add.cta.primary") }}</button>
+      <button type="submit" name="convert" value="1" class="btn {{ 'btn--primary' if convert_primary else 'btn--secondary' }}"{% if not can_convert %} disabled aria-disabled="true"{% endif %}>{{ t("add.cta.convert") }}</button>
     {% elif verdict is not none %}
       <button type="submit" name="convert" value="1" class="btn btn--primary"{% if not can_convert %} disabled aria-disabled="true"{% endif %}>{{ t("add.cta.convert") }}</button>
     {% endif %}
