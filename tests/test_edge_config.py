@@ -1,5 +1,4 @@
-"""Tripwires over `edge/nginx.conf.template` -- a plain unit test module, no
-fixtures.
+"""Tripwires over the edge template and its official nginx startup path.
 
 `test_the_delivery_server_block_is_byte_identical_to_the_pinned_digest` and
 `test_every_delivery_location_the_edge_proxies_is_exempt_from_the_hostname_check`
@@ -24,7 +23,12 @@ does the identical thing for `orchestrator.resolve.EDITION_PREPARING_STATUS`.
 
 import hashlib
 import re
+import subprocess
+import time
+from datetime import datetime
 from pathlib import Path
+
+import pytest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 TEMPLATE_PATH = REPO_ROOT / "edge" / "nginx.conf.template"
@@ -47,8 +51,9 @@ SENTINEL = "# ==== admin surface begins here ===="
 # existing `location /v/` block unmodified. The third added a second
 # `access_log` to the object-storage location (`log_format blob_clients` and
 # the volatile map that keeps slice subrequests out of it), so what a remote
-# player actually fetched can be read after a session.
-DELIVERY_DIGEST = "abe17d7e8361599f1ec05ca58f4e07fa97691b17b73cd584f60faef647c5e2d7"
+# player actually fetched can be read after a session. The fourth pins the
+# delivery-scoped real-IP hook and UTC daily log paths with canonical addresses.
+DELIVERY_DIGEST = "38b9acfefb1c3eb413573c6a7176d373dd2294d6880c1ddaf37bee4a82457cad"
 
 # A prefix `location` block (not a regex `location ~ ...` block) whose body
 # proxies to the `orchestrator` upstream. The object-storage location is a
@@ -197,3 +202,177 @@ def test_the_preparing_status_the_application_answers_is_mapped_to_a_clip():
         f"{EDITION_PREPARING_STATUS} -- a viewer of a still-converting "
         "episode would get no mapped clip at all and see a black screen"
     )
+
+
+_TEST_EDITION = "11111111-1111-1111-1111-111111111111"
+_TEST_SECRET = "edge-fixture-secret"
+_EDGE_IMAGE = "nginx:1.27-alpine"
+
+
+def _docker(*args, check=True):
+    return subprocess.run(
+        ["docker", *args], check=check, capture_output=True, text=True, timeout=40
+    )
+
+
+@pytest.fixture
+def edge_command(tmp_path):
+    edge = TEMPLATE_PATH.parent
+    (tmp_path / "bucket").mkdir()
+    (tmp_path / "bucket" / f"{_TEST_EDITION}.mp4").write_bytes(b"fixture-body")
+    (tmp_path / "not-found.mp4").write_text("fixture-stub")
+    upstream = tmp_path / "upstream.conf"
+    upstream.write_text("server { listen 8333; root /fixture; }\n")
+    mounts = (
+        (edge / "15-delivery-realip.envsh", "/docker-entrypoint.d/15-delivery-realip.envsh"),
+        (TEMPLATE_PATH, "/etc/nginx/templates/default.conf.template"),
+        (edge / "cache-memory.conf.template", "/etc/nginx/templates/snippets/cache.conf.template"),
+        (tmp_path, "/fixture"),
+        (tmp_path, "/etc/nginx/errors"),
+        (upstream, "/etc/nginx/conf.d/test-upstream.conf"),
+    )
+    env = {
+        "NGINX_ENVSUBST_FILTER": "^MYTUBE_",
+        "MYTUBE_ADMIN_FQDN": "admin.example",
+        "MYTUBE_TRUSTED_PROXY": "192.0.2.90/32",
+        "MYTUBE_CACHE_SIZE": "8m",
+        "MYTUBE_CACHE_INACTIVE": "1h",
+        "MYTUBE_CACHE_LOCK_TIMEOUT": "5s",
+        "MYTUBE_S3_SCHEME": "http",
+        "MYTUBE_S3_UPSTREAM": "127.0.0.1:8333",
+        "MYTUBE_S3_HOST": "storage",
+        "MYTUBE_S3_BUCKET": "bucket",
+        "MYTUBE_SLICE_SIZE": "4",
+        "MYTUBE_SECURE_LINK_SECRET": _TEST_SECRET,
+        "TZ": "UTC",
+    }
+
+    def command(extra_env, *, daemon=False):
+        args = ["run", "--rm", "--network", "none", "--add-host", "api:127.0.0.1"]
+        if daemon:
+            args.append("-d")
+        for source, target in mounts:
+            args.extend(["-v", f"{source}:{target}:ro"])
+        for key, value in (env | extra_env).items():
+            args.extend(["-e", f"{key}={value}"])
+        return [*args, _EDGE_IMAGE]
+
+    return command
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("peers", "forwarded_headers", "expected"),
+    [
+        ("", ("198.51.100.31",), ("127.0.0.1",)),
+        (
+            "127.0.0.1/32,2001:db8::11/128",
+            ("198.51.100.90, 198.51.100.31", "2001:db8::22", None),
+            ("198.51.100.31", "2001:db8::22", "127.0.0.1"),
+        ),
+        ("192.0.2.0/28,2001:db8::/124", ("198.51.100.31",), ("127.0.0.1",)),
+    ],
+)
+def test_official_entrypoint_renders_and_writes_scoped_daily_delivery_logs(
+    edge_command, peers, forwarded_headers, expected
+):
+    from orchestrator.signing import sign_blob_url
+
+    config = {"MYTUBE_DELIVERY_REALIP_PEERS": peers}
+    result = _docker(*edge_command(config), "nginx", "-T", check=False)
+    assert result.returncode == 0, result.stderr
+    rendered = result.stdout
+    delivery, _, admin = rendered.partition(SENTINEL)
+    if peers:
+        assert "real_ip_header X-Forwarded-For;" in delivery
+        assert "real_ip_recursive off;" in delivery
+        for peer in peers.split(","):
+            assert f"set_real_ip_from {peer};" in delivery
+    else:
+        assert "set_real_ip_from" not in delivery
+        assert "real_ip_header" not in delivery
+    assert "set_real_ip_from 192.0.2.90/32;" in admin
+    assert all(f"set_real_ip_from {peer};" not in admin for peer in peers.split(","))
+
+    container = _docker(*edge_command(config, daemon=True)).stdout.strip()
+    try:
+        request = ["exec", container, "wget", "-q", "-O", "-"]
+        for _ in range(25):
+            probe = _docker(*request, "http://127.0.0.1/edge-fixture-missing", check=False)
+            if probe.returncode == 0:
+                break
+            time.sleep(0.1)
+        assert probe.returncode == 0, _docker("logs", container, check=False).stderr
+        assert probe.stdout == "fixture-stub"
+        assert _docker(*request, "--header", "Host: admin.example",
+                       "http://127.0.0.1/healthz", check=False).returncode != 0
+
+        sig, expires = sign_blob_url(_TEST_EDITION, _TEST_SECRET, 3600)
+        path = f"/blob/{_TEST_EDITION}.mp4?sig={sig}&exp={expires}"
+        for forwarded in forwarded_headers:
+            result = _docker(
+                "exec", container, "sh", "-c",
+                """{
+                    printf 'GET %s HTTP/1.1\r\nHost: 127.0.0.1\r\nRange: bytes=0-8\r\n' "$1"
+                    if [ -n "$2" ]; then printf 'X-Forwarded-For: %s\r\n' "$2"; fi
+                    printf 'Connection: close\r\n\r\n'
+                    sleep 1
+                } | nc -w 5 127.0.0.1 80""",
+                "_", path, forwarded or "",
+            )
+            header, _, body = result.stdout.partition("\n\n")
+            assert header.startswith("HTTP/1.1 206"), (
+                result.stdout, _docker("logs", container, check=False).stderr
+            )
+            assert body == "fixture-b"
+
+        for stem, address_column in (("blob_access", 7), ("blob_clients", 1)):
+            output = _docker(
+                "exec", container, "sh", "-c",
+                f'for log in /var/log/nginx/delivery/{stem}.*.log; do '
+                'printf "file:%s\\n" "${log##*/}"; cat "$log"; done',
+            ).stdout
+            assert sig not in output
+            assert "198.51.100.90" not in output
+            addresses = []
+            for line in output.splitlines():
+                if line.startswith("file:"):
+                    day = line.split(".")[1]
+                else:
+                    fields = line.split()
+                    stamp = datetime.fromisoformat(fields[0])
+                    assert stamp.utcoffset().total_seconds() == 0
+                    assert stamp.date().isoformat() == day
+                    addresses.append(fields[address_column])
+            if stem == "blob_clients":
+                assert addresses == list(expected)
+            else:
+                # The slice log includes the extra ranges but keeps the same
+                # canonical address for each of the request's subrequests.
+                assert len(addresses) > len(expected)
+                assert set(addresses) == set(expected)
+    finally:
+        _docker("rm", "-f", container, check=False)
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("PEERS", "10.0.0.0/8"),
+        ("PEERS", "2001:db8::/64"),
+        ("PEERS", "198.51.100.9/28"),
+        ("PEERS", "2001:db8::1/124"),
+        ("PEERS", "2001:::1/128"),
+        ("PEERS", "127.0.0.1/32\nset_real_ip_from 0.0.0.0/0;"),
+        ("HEADER", "X-Forwarded-For;"),
+        ("RECURSIVE", "unexpected"),
+    ],
+)
+def test_official_entrypoint_refuses_invalid_delivery_realip(edge_command, field, value):
+    env = {"MYTUBE_DELIVERY_REALIP_PEERS": "127.0.0.1/32"}
+    env[f"MYTUBE_DELIVERY_REALIP_{field}"] = value
+    result = _docker(*edge_command(env), "nginx", "-t", check=False)
+    assert result.returncode != 0
+    assert "invalid delivery real-IP configuration" in result.stderr
+    assert value not in result.stderr

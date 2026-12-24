@@ -14,7 +14,7 @@
 # (orchestrator/signing.py) is unaffected, since it does plain string
 # concatenation and never touches nginx's own variable parser.
 
-log_format cache_audit '$time_iso8601 $uri $slice_range $upstream_cache_status $status $body_bytes_sent $client_range_start';
+log_format cache_audit '$time_iso8601 $uri $slice_range $upstream_cache_status $status $body_bytes_sent $client_range_start $remote_addr';
 
 proxy_cache_path /dev/shm/vid levels=1:2 keys_zone=vid:16m max_size=${MYTUBE_CACHE_SIZE} inactive=${MYTUBE_CACHE_INACTIVE} use_temp_path=off;
 
@@ -82,8 +82,7 @@ map "$secure_link:$arg_retry" $blob_action {
 # a legitimate multi-range value contains a space, which in a
 # space-delimited log line would shift every following field and let a
 # client forge log content. This map emits digits or a single hyphen
-# ("offset unknown") and nothing else; the field's last position in
-# cache_audit is a second layer on the same concern.
+# ("offset unknown") and nothing else.
 map $http_range $client_range_start {
     default                        -;
     ""                             0;
@@ -93,7 +92,14 @@ map $http_range $client_range_start {
 # What a player actually fetched and how fast it arrived: one line per viewer
 # request, never per slice. nginx escapes quotes inside logged values, so the
 # quoted client-controlled headers cannot shift the columns.
-log_format blob_clients '$time_iso8601 $remote_addr "$http_x_forwarded_for" $uri "$http_range" $status $body_bytes_sent $request_time "$request_completion" "$http_user_agent"';
+log_format blob_clients '$time_iso8601 $remote_addr $uri "$http_range" $status $body_bytes_sent $request_time "$request_completion" "$http_user_agent"';
+
+# The container sets TZ=UTC and its hook makes the log directory writable
+# to the worker. Use the same timestamp for the line and its daily filename.
+map $time_iso8601 $delivery_log_day {
+    volatile;
+    "~^(?<delivery_date>[0-9]{4}-[0-9]{2}-[0-9]{2})T" $delivery_date;
+}
 
 # Only the viewer's own request has an empty $slice_range; slice subrequests
 # would repeat the same viewer once per slice. Volatile because subrequests
@@ -108,6 +114,7 @@ map $slice_range $blob_client_request {
 server {
     listen 80;
     server_name _;
+${MYTUBE_DELIVERY_REALIP}
 
     # `return 302 /refresh/$edition_id` below is relative, but nginx expands a
     # relative Location into an absolute URL using the scheme IT sees — http
@@ -157,6 +164,8 @@ server {
     # verify step's `nginx -t` against this exact regex.
     location ~ "^/blob/(?<edition_id>[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.mp4$" {
         proxy_intercept_errors on;
+        # nginx checks that this root exists before writing variable-path logs.
+        root /usr/share/nginx/html;
 
         secure_link     $arg_sig,$arg_exp;
         secure_link_md5 "$secure_link_expires${uri}${MYTUBE_SECURE_LINK_SECRET}";
@@ -168,7 +177,7 @@ server {
 
         # Mandatory: nginx does not log subrequests by default, and
         # slice works entirely through subrequests. Without this line
-        # blob_access.log gets one line per client request instead of dozens, and
+        # the slice log gets one line per client request instead of dozens, and
         # cache-report would measure nothing while reporting green.
         log_subrequest on;
 
@@ -179,8 +188,8 @@ server {
 
         include /etc/nginx/conf.d/snippets/cache.conf;
 
-        access_log /var/log/nginx/blob_access.log cache_audit;
-        access_log /var/log/nginx/blob_clients.log blob_clients if=$blob_client_request;
+        access_log /var/log/nginx/delivery/blob_access.$delivery_log_day.log cache_audit;
+        access_log /var/log/nginx/delivery/blob_clients.$delivery_log_day.log blob_clients if=$blob_client_request;
 
         # Scheme is a variable because the storage can be either the one this
         # compose brings up (plain http inside an internal network) or an

@@ -1,0 +1,104 @@
+#!/bin/sh
+# Sourced by the nginx entrypoint before it renders the templates.
+
+configure_delivery() {
+    local peers header recursive
+    peers=${MYTUBE_DELIVERY_REALIP_PEERS:-}
+    header=${MYTUBE_DELIVERY_REALIP_HEADER:-X-Forwarded-For}
+    recursive=${MYTUBE_DELIVERY_REALIP_RECURSIVE:-off}
+
+    MYTUBE_DELIVERY_REALIP=
+    if [ -n "$peers" ]; then
+        case "$header" in
+            [!A-Za-z]*|*[!A-Za-z0-9-]*) return 1 ;;
+        esac
+        case "$recursive" in
+            on|off) ;;
+            *) return 1 ;;
+        esac
+        # Bound both the number of networks and the number of addresses
+        # in each network. Parse before emitting any nginx directives.
+        MYTUBE_DELIVERY_REALIP=$(printf '%s\n' "$peers" | awk -F, '
+            function ipv4(s, parts, i) {
+                if (split(s, parts, /\./) != 4) return 0
+                for (i = 1; i <= 4; i++)
+                    if (parts[i] !~ /^(0|[1-9][0-9]?[0-9]?)$/ || parts[i]+0 > 255) return 0
+                return 1
+            }
+            function groups(s, parts, n, i) {
+                if (s == "") return 0
+                n = split(s, parts, ":")
+                for (i = 1; i <= n; i++)
+                    if (parts[i] !~ /^[[:xdigit:]]+$/ || length(parts[i]) > 4) return -1
+                return n
+            }
+            function ipv6(s, at, left, right, tail) {
+                if (s !~ /:/) return 0
+                if (s ~ /\./) {
+                    tail = s
+                    sub(/^.*:/, "", tail)
+                    if (!ipv4(tail)) return 0
+                    sub(/[^:]+$/, "0:0", s)
+                }
+                at = index(s, "::")
+                if (!at) return groups(s) == 8
+                left = groups(substr(s, 1, at-1))
+                right = groups(substr(s, at+2))
+                return left >= 0 && right >= 0 && left+right < 8
+            }
+            function hex(s, i, v) {
+                s = tolower(s)
+                for (i = 1; i <= length(s); i++)
+                    v = 16*v + index("0123456789abcdef", substr(s,i,1))-1
+                return v
+            }
+            function narrow(network, p, address, bits, last) {
+                if (split(network, p, "/") != 2 || p[2] !~ /^[1-9][0-9]+$/) return 0
+                address = p[1]
+                bits = p[2]+0
+                last = address
+                if (ipv4(address) && bits >= 28 && bits <= 32) {
+                    sub(/^.*\./, "", last)
+                    return last % (2 ^ (32-bits)) == 0
+                }
+                if (!ipv6(address) || bits < 124 || bits > 128) return 0
+                sub(/^.*:/, "", last)
+                if (last ~ /\./) { sub(/^.*\./, "", last); last += 0 } else last = hex(last)
+                return last % (2 ^ (128-bits)) == 0
+            }
+            NR != 1 || NF < 1 || NF > 32 { exit 1 }
+            {
+                for (i = 1; i <= NF; i++)
+                    if (!narrow($i)) exit 1
+                for (i = 1; i <= NF; i++) printf "    set_real_ip_from %s;\n", $i
+            }
+        ') || return 1
+        MYTUBE_DELIVERY_REALIP="$MYTUBE_DELIVERY_REALIP
+    real_ip_header $header;
+    real_ip_recursive $recursive;"
+    fi
+    export MYTUBE_DELIVERY_REALIP
+}
+
+if ! configure_delivery; then
+    echo "nginx: invalid delivery real-IP configuration" >&2
+    exit 1
+fi
+
+# The container environment sets TZ=UTC for nginx and its workers.
+delivery_log_dir=/var/log/nginx/delivery
+if ! mkdir -p "$delivery_log_dir" ||
+   ! chown nginx:nginx "$delivery_log_dir" ||
+   ! chmod 0755 "$delivery_log_dir"; then
+    echo "nginx: cannot initialize delivery logs" >&2
+    exit 1
+fi
+
+# A new volume cannot prove coverage before this startup. Preserve this
+# timestamp with the daily files across restarts and rollbacks.
+if [ ! -e "$delivery_log_dir/coverage-start" ]; then
+    if ! (umask 022; set -C; date -u +%Y-%m-%dT%H:%M:%SZ > "$delivery_log_dir/coverage-start"); then
+        echo "nginx: cannot initialize delivery log coverage" >&2
+        exit 1
+    fi
+fi

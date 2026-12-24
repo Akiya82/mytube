@@ -119,6 +119,7 @@ services:
     # other compose subcommand keeps working.
     environment:
       NGINX_ENVSUBST_FILTER: "^MYTUBE_"
+      TZ: "UTC"
       # Defaults keep the out-of-the-box path working: this compose brings up
       # its own storage over plain http, so a fresh clone needs neither of
       # these in .env. Setting them there overrides the default and points edge
@@ -157,6 +158,7 @@ services:
       retries: 20
       start_period: 10s
     volumes:
+      - ./edge/15-delivery-realip.envsh:/docker-entrypoint.d/15-delivery-realip.envsh:ro
       - ./edge/nginx.conf.template:/etc/nginx/templates/default.conf.template:ro
       - ./edge/cache-${MYTUBE_CACHE_MODE}.conf.template:/etc/nginx/templates/snippets/cache.conf.template:ro
       - ./edge/errors:/etc/nginx/errors:ro
