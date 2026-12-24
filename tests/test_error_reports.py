@@ -89,6 +89,8 @@ def test_report_filters_paths_authorities_tokens_and_multiline_keys_before_persi
             "-----END PRIVATE KEY-----\n"
             "secret_access_key = STORAGE_KEY_CANARY\n"
             "password_file=PASSWORD_FILE_CANARY\n"
+            "process options: --token ARG_TOKEN_CANARY\n"
+            "options: user=USER_CANARY pass=PASS_CANARY\n"
             "final error <script>\u202edetails\x00"
         ),
     )

@@ -45,7 +45,9 @@ _SENSITIVE = re.compile(
     r"credential(?:s)?|password(?:[-_ ]?file)?|passwd|secret|signature|api[-_ ]?key|"
     r"(?:secret[-_ ]?)?(?:access|private|session|secret)[-_ ]?(?:key(?:[-_ ]?id)?|token)|auth[-_ ]?token|"
     r"mytube[-_a-z0-9]*(?:key|secret|token)|x-amz[-_a-z0-9]*|"
-    r"aws[-_a-z0-9]*(?:key|secret|token))\b|\b(?:token|sig)\s*[:=]|"
+    r"aws[-_a-z0-9]*(?:key|secret|token))\b|"
+    r"\b(?:auth|key|pass|sig|token|user|username)\s*[:=]|"
+    r"(?<![\w-])--?(?:auth|key|pass|token|user|username)\b|"
     r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b)"
 )
 _SIGNED_FRAGMENT = re.compile(r"[?&][\w%.-]+=[^ \t]*")
