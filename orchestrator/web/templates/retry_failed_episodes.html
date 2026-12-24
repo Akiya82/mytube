@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+
+{% block title %}{{ t("retry_episodes.heading") }} · {{ series_name }}{% endblock %}
+
+{% block content %}
+<h1>{{ t("retry_episodes.heading") }}</h1>
+<p>{{ series_name }}</p>
+{% include "partials/retry_episodes_form.html" %}
+{% endblock %}

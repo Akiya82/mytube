@@ -8,8 +8,10 @@ acquired from a pool) as its first argument -- pool lifecycle is
 
 import json
 import re
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING
+from uuid import UUID
 
 import asyncpg
 
@@ -3858,6 +3860,135 @@ async def enqueue_job_retry(conn: asyncpg.Connection, job, *, title_id, edition_
         audio_mode=job.get("audio_mode"),
         make_default_when_ready=job.get("make_default_when_ready", False),
     )
+
+
+@dataclass(frozen=True)
+class EpisodeRetryTarget:
+    episode_id: UUID
+    edition_id: UUID
+    job_id: UUID
+    attempt: int
+
+    @property
+    def choice(self) -> str:
+        return f"{self.episode_id}.{self.edition_id}.{self.job_id}.{self.attempt}"
+
+    @classmethod
+    def from_choice(cls, choice: str) -> "EpisodeRetryTarget":
+        episode, edition, job, attempt = choice.split(".")
+        return cls(UUID(episode), UUID(edition), UUID(job), int(attempt))
+
+
+@dataclass(frozen=True)
+class EpisodeRetryCandidate:
+    target: EpisodeRetryTarget
+    number: int
+
+
+class EpisodeRetryStale(Exception):
+    """At least one requested episode no longer matches an eligible failed attempt."""
+
+
+_RETRYABLE_EPISODES = """
+    SELECT t.id AS title_id, ep.id AS episode_id,
+           COALESCE(enh.number, ep.number) AS number, e.id AS edition_id,
+           latest.id AS job_id, latest.attempts AS attempt
+    FROM titles t
+    JOIN seasons s ON s.title_id = t.id
+    JOIN episodes ep ON ep.season_id = s.id
+    JOIN editions e ON e.id = ep.default_edition_id AND e.episode_id = ep.id
+    LEFT JOIN episode_number_history enh ON enh.episode_id = ep.id AND enh.is_current
+    JOIN LATERAL (
+        SELECT j.id, j.status, j.attempts
+        FROM jobs j WHERE j.edition_id = e.id
+        ORDER BY j.created_at DESC, j.id DESC LIMIT 1
+    ) latest ON latest.status = 'failed'
+    WHERE t.id = ANY($1::uuid[]) AND t.status NOT IN ('pending_delete', 'deleted')
+      AND ep.status NOT IN ('pending_delete', 'deleted')
+      AND e.status = 'failed'
+      AND NOT EXISTS (
+          SELECT 1 FROM jobs WHERE edition_id = e.id AND status IN ('queued', 'running')
+      )
+"""
+
+
+def _episode_retry_target(row) -> EpisodeRetryTarget:
+    return EpisodeRetryTarget(row["episode_id"], row["edition_id"], row["job_id"], row["attempt"])
+
+
+async def episode_retry_candidates(
+    conn: asyncpg.Connection, title_ids: list[UUID],
+) -> dict[UUID, list[EpisodeRetryCandidate]]:
+    """Read eligible failed default editions for the Library and selection form."""
+    if not title_ids:
+        return {}
+    rows = await conn.fetch(_RETRYABLE_EPISODES + " ORDER BY s.number, number, ep.id", title_ids)
+    candidates: dict[UUID, list[EpisodeRetryCandidate]] = {}
+    for row in rows:
+        candidates.setdefault(row["title_id"], []).append(
+            EpisodeRetryCandidate(_episode_retry_target(row), row["number"])
+        )
+    return candidates
+
+
+async def retry_episode_numbers(conn: asyncpg.Connection, title_id: UUID, episode_ids: list[UUID]) -> list[int]:
+    if not episode_ids:
+        return []
+    rows = await conn.fetch(
+        """
+        SELECT COALESCE(enh.number, ep.number) AS number
+        FROM episodes ep JOIN seasons s ON s.id = ep.season_id
+        LEFT JOIN episode_number_history enh ON enh.episode_id = ep.id AND enh.is_current
+        WHERE s.title_id = $1 AND ep.id = ANY($2::uuid[])
+        ORDER BY s.number, number
+        """,
+        title_id, episode_ids,
+    )
+    return [row["number"] for row in rows]
+
+
+async def retry_failed_episodes(
+    conn: asyncpg.Connection,
+    title_id: UUID,
+    targets: list[EpisodeRetryTarget],
+) -> int:
+    """Validate the entire requested batch and queue it once or leave it untouched."""
+    selected = {target.episode_id: target for target in targets}
+    if not selected or len(selected) != len(targets):
+        raise EpisodeRetryStale
+
+    try:
+        async with conn.transaction():
+            # Serialize retries for the owning title. Catalog and worker
+            # writes may already hold episode/edition locks in their own
+            # order, so do not wait on them while holding the title lock.
+            if not await conn.fetchval(
+                "SELECT id FROM titles WHERE id = $1 AND status NOT IN ('pending_delete', 'deleted') "
+                "FOR UPDATE NOWAIT", title_id,
+            ):
+                raise EpisodeRetryStale
+            rows = await conn.fetch(
+                _RETRYABLE_EPISODES + " AND ep.id = ANY($2::uuid[]) "
+                "ORDER BY ep.id FOR UPDATE OF ep, e NOWAIT",
+                [title_id], list(selected),
+            )
+            if {_episode_retry_target(row) for row in rows} != set(targets):
+                raise EpisodeRetryStale
+
+            for row in rows:
+                target = _episode_retry_target(row)
+                job = await last_job_for_edition(conn, target.edition_id)
+                if (
+                    job is None or job["status"] != "failed" or job["id"] != target.job_id
+                    or job["attempts"] != target.attempt
+                    or not await requeue_edition(conn, target.edition_id)
+                ):
+                    raise EpisodeRetryStale
+                await enqueue_job_retry(conn, job, title_id=title_id, edition_id=target.edition_id)
+    except asyncpg.LockNotAvailableError as exc:
+        raise EpisodeRetryStale from exc
+
+    return len(targets)
 
 
 async def claim_job(

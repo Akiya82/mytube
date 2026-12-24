@@ -105,6 +105,7 @@
          while the consumer or the reaper is still finishing the stop. #}
     {% elif episode.failed %}
       <form method="post" action="/library/episode/{{ episode.episode_id }}/retry" data-error-retry="{{ episode_scope }}">
+        {% if episode.retry_choice %}<input type="hidden" name="episode_choice" value="{{ episode.retry_choice }}">{% endif %}
         <button type="submit" class="btn btn--secondary" data-control="retry">{{ t("library.cta.retry") }}</button>
       </form>
       <a class="btn btn--ghost" href="{{ episode.add_edition_href }}" data-control="add-edition">{{ t("library.cta.add_edition") }}</a>

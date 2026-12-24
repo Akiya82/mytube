@@ -1,0 +1,42 @@
+<form class="retry-episodes-form" method="post" action="/library/{{ title_id }}/retry" data-retry-form="{{ title_id }}">
+  <input type="hidden" name="episode_selection" value="true">
+  {% if stale %}
+  <p class="retry-episodes-form__notice" role="status" data-retry-stale tabindex="-1">
+    {{ t("retry_episodes.stale") }}
+    {% if unavailable %}{{ t("retry_episodes.unavailable").format(numbers=unavailable | join(", ")) }}{% endif %}
+  </p>
+  {% endif %}
+  {% if candidates %}
+  <p id="retry-guidance-{{ title_id }}">{{ t("retry_episodes.guidance") }}</p>
+  <div class="retry-episodes-form__toolbar">
+    <button class="btn btn--secondary" type="button" data-retry-all
+      data-select-label="{{ t('retry_episodes.select_all') }}"
+      data-clear-label="{{ t('retry_episodes.clear_selection') }}" hidden>{{ t("retry_episodes.select_all") }}</button>
+    <span role="status" data-retry-count data-count-label="{{ t('retry_episodes.selected') }}">{{ t("retry_episodes.selected").format(count=selected | length) }}</span>
+  </div>
+  <fieldset class="retry-episodes-form__choices" aria-describedby="retry-guidance-{{ title_id }}">
+    <legend class="visually-hidden">{{ t("retry_episodes.guidance") }}</legend>
+    {% for item in candidates %}
+    <label class="retry-episodes-form__choice">
+      <input type="checkbox" name="episode_choice" value="{{ item.target.choice }}"
+        data-retry-episode="{{ item.target.episode_id }}"{% if item.target.choice in selected %} checked{% endif %}>
+      {{ t("retry_episodes.episode").format(number=item.number) }}
+    </label>
+    {% endfor %}
+  </fieldset>
+  {% else %}
+  <p>{{ t("retry_episodes.none") }}</p>
+  {% endif %}
+  <p role="status" class="retry-episodes-form__notice" data-retry-feedback
+    data-failed-label="{{ t('retry_episodes.submit_failed') }}"></p>
+  <div class="retry-episodes-form__actions">
+    {% if in_dialog %}
+    <button class="btn btn--ghost" type="button" data-retry-close>{{ t("retry_episodes.close") }}</button>
+    {% else %}
+    <a class="btn btn--ghost" href="/library">{{ t("retry_episodes.open_library") }}</a>
+    {% endif %}
+    {% if candidates %}
+    <button class="btn btn--primary" type="submit" data-retry-submit{% if in_dialog and not selected %} disabled{% endif %}>{{ t("library.cta.retry") }}</button>
+    {% endif %}
+  </div>
+</form>

@@ -3,6 +3,19 @@
 {% macro refresh_warning(t) -%}
 <span class="library-row__refresh-warning" role="status" data-row-refresh-warning data-warning-text="{{ t('library.status.refresh_failed') }}"></span>
 {%- endmacro %}
+{% macro series_retry_action(row, t) -%}
+{% if row.retry_candidates | length == 1 %}
+  {% set retry = row.retry_candidates[0].target %}
+  <form method="post" action="/library/{{ row.title_id }}/retry" data-error-retry="episode-{{ retry.episode_id }}">
+    <input type="hidden" name="episode_selection" value="true">
+    <input type="hidden" name="episode_choice" value="{{ retry.choice }}">
+    <button class="btn btn--secondary" type="submit" data-control="series-retry">{{ t("library.cta.retry") }}</button>
+  </form>
+{% elif row.retry_candidates | length > 1 %}
+  <a class="btn btn--secondary" href="/library/{{ row.title_id }}/retry" data-retry-open
+    aria-haspopup="dialog" aria-controls="retry-{{ row.title_id }}" data-control="series-retry">{{ t("library.cta.retry") }}</a>
+{% endif %}
+{%- endmacro %}
 {#
   One Library row. Two kinds share this partial: a video row, in all four
   of its own states, and a playlist row, in its own states.
@@ -174,7 +187,7 @@
 {% else %}
 {% set row_scope = "title-" ~ row.title_id %}
 <li class="library-row{% if row.title_status == 'failed' %} library-row--failed{% endif %}{% if row.is_series or row.film_editions %} library-row--series{% endif %}" data-library-row-id="{{ row_scope }}" data-error-target="{{ row_scope }}"{% if row.edition_id %} data-error-edition="{{ row.edition_id }}"{% endif %}{% if row.job_id and row.job_edition_id == row.edition_id %} data-error-live-job="{{ row.job_id }}"{% endif %} data-title-id="{{ row.title_id }}" data-row-status="{{ 'preparing' if (row.is_series and row.job_stage) or row.film_edition_preparing else row.title_status }}"{% if row.job_stage %} data-job-stage="{{ row.job_stage }}"{% endif %} data-row-url="/library/{{ row.title_id }}/row"{% if row.title_status == "pending_delete" %} data-deadline="{{ (row.delete_at.timestamp() * 1000) | int }}"{% endif %}>
-{% if row.title_status == "failed" %}
+{% if row.title_status == "failed" and not row.is_series %}
   {# No thumbnail slot at all on a failed row: a failed add is heading
      for dismissal, not a future thumbnail, and the reclaimed width goes to
      the reason text. #}
@@ -208,6 +221,9 @@
   <div class="library-row__body">
     <h2 class="library-row__title">{{ row.title_name }}</h2>
     {{ refresh_warning(t) }}
+    {% if row.is_series %}
+    <span class="library-row__retry-result" role="status" tabindex="-1" data-control="retry-result" data-retry-result{% if row.retry_result %} data-retry-focus{% endif %}>{{ row.retry_result or "" }}</span>
+    {% endif %}
 
     {% if row.is_series and row.job_stage %}
       {# The one combination the mutually-exclusive dispatch below cannot
@@ -263,6 +279,8 @@
           data-copy-done-label="{{ t('library.cta.copy_link_done') }}"
         >{{ copy_icon(cls="btn__icon") }} {{ t("library.cta.copy_link") }}</button>
       </p>
+    {% elif row.title_status == "failed" %}
+      <p class="library-row__reason">{{ t("failed.reason_prefix").format(reason=t(row.failure_reason or "failed.reason.unknown")) }}</p>
     {% elif row.title_status == "pending_delete" %}
       {# Where the status chip normally sits: the mm:ss placeholder is
          server-rendered so the row never has a blank moment before JS
@@ -344,6 +362,7 @@
 
   {% if row.title_status == "active" %}
     <div class="library-row__actions">
+      {{ series_retry_action(row, t) }}
       <a class="btn btn--ghost" href="/library/{{ row.title_id }}/rename">{{ t("library.cta.rename") }}</a>
       <form method="post" action="/library/{{ row.title_id }}/delete">
         <button type="submit" class="btn btn--destructive">{{ t("library.cta.delete") }}</button>
@@ -369,8 +388,16 @@
     </div>
   {% elif row.title_status == "preparing" and row.job_stage != "cancelling" %}
     <div class="library-row__actions">
+      {{ series_retry_action(row, t) }}
       <form method="post" action="/library/{{ row.title_id }}/cancel" data-confirm="{{ t('library.cancel.confirm') }}">
         <button type="submit" class="btn btn--destructive-outline">{{ t("library.cta.cancel") }}</button>
+      </form>
+    </div>
+  {% elif row.title_status == "failed" %}
+    <div class="library-row__actions">
+      {{ series_retry_action(row, t) }}
+      <form method="post" action="/library/{{ row.title_id }}/dismiss">
+        <button type="submit" class="btn btn--ghost">{{ t("library.cta.dismiss") }}</button>
       </form>
     </div>
   {% endif %}
@@ -390,6 +417,14 @@
     </details>
   {% endif %}
   {% if row.is_series %}
+    {% if row.retry_candidates | length > 1 %}
+    <dialog class="retry-episodes-dialog" id="retry-{{ row.title_id }}" aria-labelledby="retry-heading-{{ row.title_id }}" data-retry-dialog>
+      <h2 id="retry-heading-{{ row.title_id }}">{{ t("retry_episodes.heading") }}</h2>
+      {% with title_id=row.title_id, candidates=row.retry_candidates, selected=(), in_dialog=true %}
+        {% include "partials/retry_episodes_form.html" %}
+      {% endwith %}
+    </dialog>
+    {% endif %}
     {# The series' own disclosure: a full-width flex child of this <li>
        (library-row--series above sets flex-wrap: wrap so it drops to a
        line of its own under the thumbnail/body/actions trio), never

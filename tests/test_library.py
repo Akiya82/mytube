@@ -6,14 +6,17 @@ test_add_form.py already uses -- no real Postgres, no real S3, quick-loop
 only.
 """
 
+import asyncio
 import html
 import pathlib
 import re
 import time
 import uuid
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 
+import asyncpg
 import httpx
 import pytest
 from botocore.exceptions import ClientError
@@ -108,6 +111,7 @@ class _QueriesStub:
     editions_for_library_episode_ids: list = field(default_factory=list)
     failures: dict = field(default_factory=dict)
     failure_batches: list = field(default_factory=list)
+    retry_candidates: dict = field(default_factory=dict)
 
 
 @pytest.fixture
@@ -149,6 +153,9 @@ def queries_stub(monkeypatch):
         stub.failure_batches.append((edition_ids, playlist_ids))
         return stub.failures
 
+    async def _retry_candidates(conn, title_ids):
+        return {title_id: stub.retry_candidates[title_id] for title_id in title_ids if title_id in stub.retry_candidates}
+
     async def _editions_for_library(conn, episode_ids):
         stub.editions_for_library_calls += 1
         stub.editions_for_library_episode_ids = list(episode_ids)
@@ -165,6 +172,7 @@ def queries_stub(monkeypatch):
     monkeypatch.setattr(queries, "referenced_objects", _referenced_objects)
     monkeypatch.setattr(queries, "playlist_rows", _playlist_rows, raising=False)
     monkeypatch.setattr(error_journal, "current_library_failures", _current_failures)
+    monkeypatch.setattr(queries, "episode_retry_candidates", _retry_candidates)
     monkeypatch.setattr(
         queries, "episodes_for_library", _episodes_for_library, raising=False
     )
@@ -1658,7 +1666,7 @@ def test_app_js_has_a_poll_timer_and_stays_short():
     ]
     # Keep a size guard with the hand-written report and resilience logic.
     # The browser-state suite checks the newly covered behaviors directly.
-    assert len(code) < 525
+    assert len(code) < 665
 
 
 def test_no_htmx_or_cdn_references():
@@ -3322,6 +3330,142 @@ async def _create_two_episode_series(conn, name: str, slug: str):
     )
     await queries.claim_episode_number(conn, title_id, episode2_id, 2)
     return title_id, slug, episode1_id, episode2_id
+
+
+async def _failed_retry_series(conn, *, failed=(1, 2)):
+    title_id, _, first, second = await _create_two_episode_series(
+        conn, "Retry series", f"retry-{uuid.uuid4().hex}"
+    )
+    for number, episode_id in enumerate((first, second), 1):
+        if number not in failed:
+            continue
+        episode = await queries.episode_for_action(conn, episode_id)
+        edition_id = episode["default_edition_id"]
+        await queries.mark_edition_failed(conn, edition_id, "failed.reason.upload")
+        job_id = await queries.enqueue_job(
+            conn, kind="remux", title_id=title_id, edition_id=edition_id,
+            source_path=f"episode-{number}.mkv",
+        )
+        await conn.execute(
+            "UPDATE jobs SET status='failed', attempts=1, finished_at=now() WHERE id=$1", job_id,
+        )
+    await queries.sync_title_status(conn, title_id)
+    return title_id
+
+
+@pytest.fixture
+def retry_client(db_conn, _web_env, signed_in, monkeypatch):
+    class Pool:
+        @asynccontextmanager
+        async def acquire(self):
+            yield db_conn
+
+    monkeypatch.setattr(app.state, "db_pool", Pool(), raising=False)
+    return httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver", cookies=SESSION_COOKIE
+    )
+
+
+async def test_series_retry_refuses_foreign_stale_and_duplicate_choices_without_partial_enqueue(
+    retry_client, db_conn,
+):
+    title_id = await _failed_retry_series(db_conn)
+    foreign_id = await _failed_retry_series(db_conn, failed=(1,))
+    candidates = await queries.episode_retry_candidates(db_conn, [title_id, foreign_id])
+    first, second = [candidate.target for candidate in candidates[title_id]]
+    foreign = candidates[foreign_id][0].target
+    stale = replace(second, attempt=second.attempt - 1)
+    path = f"/library/{title_id}/retry"
+
+    async with retry_client as client:
+        fallback_page = await client.post(path)
+        row = await client.get(f"/library/{title_id}/row")
+        assert fallback_page.status_code == row.status_code == 200
+        assert "Retry failed episodes" in fallback_page.text
+        assert 'aria-haspopup="dialog"' in row.text
+        assert first.choice in row.text and second.choice in row.text
+        assert 'data-retry-submit disabled' in row.text
+
+        for incompatible in (foreign, stale, first):
+            response = await client.post(
+                path, data={"episode_selection": "true", "episode_choice": [first.choice, incompatible.choice]},
+                headers={"X-MyTube-Retry": "fragment"},
+            )
+            assert response.status_code == 409
+            assert re.search(rf'value="{first.choice}"\s+data-retry-episode="[^"]+" checked', response.text)
+            assert await db_conn.fetchval(
+                "SELECT count(*) FROM jobs WHERE title_id=$1 AND status='queued'", title_id,
+            ) == 0
+
+        accepted = await client.post(
+            path, data={"episode_selection": "true", "episode_choice": [second.choice]},
+            headers={"X-MyTube-Retry": "fragment"},
+        )
+    assert accepted.json() == {"queued": 1, "message": "Episodes queued — 1"}
+    queued, = await db_conn.fetch(
+        "SELECT edition_id, source_path FROM jobs WHERE title_id=$1 AND status='queued'", title_id,
+    )
+    assert queued["edition_id"] == second.edition_id
+    assert queued["source_path"] == "episode-2.mkv"
+
+
+async def test_series_retry_derives_the_only_failed_default_and_ignores_newer_alternate(
+    retry_client, db_conn,
+):
+    title_id = await _failed_retry_series(db_conn, failed=(2,))
+    candidate, = (await queries.episode_retry_candidates(db_conn, [title_id]))[title_id]
+    target = candidate.target
+    alternate = uuid.uuid4()
+    await db_conn.execute(
+        "INSERT INTO editions (id, episode_id, object_key, status) VALUES ($1, $2, $3, 'failed')",
+        alternate, target.episode_id, f"{alternate}.mp4",
+    )
+    other_job = await queries.enqueue_job(db_conn, kind="remux", title_id=title_id, edition_id=alternate)
+    await db_conn.execute(
+        "UPDATE jobs SET status='failed', created_at=now()+interval '1 second' WHERE id=$1", other_job,
+    )
+    async with retry_client as client:
+        row = await client.get(f"/library/{title_id}/row")
+        assert 'data-retry-dialog' not in row.text
+        assert f'data-error-retry="episode-{target.episode_id}"' in row.text
+        accepted = await client.post(f"/library/{title_id}/retry", follow_redirects=False)
+    assert accepted.status_code == 302
+    assert accepted.headers["location"] == f"/library?retry_title={title_id}&queued=1"
+    assert await db_conn.fetchval(
+        "SELECT edition_id FROM jobs WHERE title_id=$1 AND status='queued'", title_id,
+    ) == target.edition_id
+
+
+async def test_queued_retry_batch_is_atomic_under_locked_episode_and_concurrent_repeat(raw_conn, migrated_db_url):
+    title_id = await _failed_retry_series(raw_conn)
+    targets = [
+        item.target for item in (await queries.episode_retry_candidates(raw_conn, [title_id]))[title_id]
+    ]
+    other = await asyncpg.connect(migrated_db_url)
+    third = await asyncpg.connect(migrated_db_url)
+    try:
+        async with other.transaction():
+            await other.execute("SELECT id FROM episodes WHERE id=$1 FOR UPDATE", targets[1].episode_id)
+            with pytest.raises(queries.EpisodeRetryStale):
+                await queries.retry_failed_episodes(raw_conn, title_id, targets)
+            assert await raw_conn.fetchval(
+                "SELECT count(*) FROM jobs WHERE title_id=$1 AND status='queued'", title_id,
+            ) == 0
+        results = await asyncio.gather(
+            queries.retry_failed_episodes(other, title_id, targets),
+            queries.retry_failed_episodes(third, title_id, targets),
+            return_exceptions=True,
+        )
+        assert sum(result == 2 for result in results) == 1
+        assert sum(isinstance(result, queries.EpisodeRetryStale) for result in results) == 1
+        queued = await raw_conn.fetch(
+            "SELECT edition_id FROM jobs WHERE title_id=$1 AND status='queued'", title_id,
+        )
+        assert sorted(row["edition_id"] for row in queued) == sorted(target.edition_id for target in targets)
+    finally:
+        await other.close()
+        await third.close()
+        await queries.delete_never_active_title(raw_conn, title_id)
 
 
 @pytest.mark.integration

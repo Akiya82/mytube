@@ -23,6 +23,7 @@ behind the session gate -- the check page has never been public.
 import asyncio
 import uuid
 from pathlib import Path
+from typing import Annotated
 
 from fastapi import APIRouter, Form, Request
 from fastapi.responses import RedirectResponse, Response
@@ -204,15 +205,10 @@ async def cancel_episode_route(episode_id: str, request: Request):
 
 
 @router.post("/library/episode/{episode_id}/retry")
-async def retry_episode_route(episode_id: str, request: Request):
-    """Requeue one episode's own failed edition with the same choices and
-    the same address -- reads the failed default edition's
-    own last job and enqueues a fresh one carrying the identical payload,
-    then puts that edition back to 'preparing' via `queries.requeue_edition`
-    (which also lifts the *title* out of 'failed' when every episode had
-    failed -- see that function's own docstring). Only an episode whose
-    own default edition is 'failed' has a Retry control to reach this from.
-    """
+async def retry_episode_route(
+    episode_id: str, request: Request, episode_choice: Annotated[str | None, Form()] = None,
+):
+    """Retry one episode's current failed default edition through the shared transaction."""
     parsed = _parse_uuid(episode_id)
     if parsed is None:
         return Response(status_code=404)
@@ -223,14 +219,18 @@ async def retry_episode_route(episode_id: str, request: Request):
         if row is None or row["edition_status"] != "failed":
             return Response(status_code=404)
 
-        edition_id = row["default_edition_id"]
-        async with conn.transaction():
-            last_job = await queries.last_job_for_edition(conn, edition_id)
-            if last_job is None or not await queries.requeue_edition(conn, edition_id):
+        title_id = row["title_id"]
+        try:
+            if episode_choice is None:
+                candidates = (await queries.episode_retry_candidates(conn, [title_id])).get(title_id, [])
+                target = next((item.target for item in candidates if item.target.episode_id == parsed), None)
+            else:
+                target = queries.EpisodeRetryTarget.from_choice(episode_choice)
+            if target is None or target.episode_id != parsed:
                 return Response(status_code=404)
-            await queries.enqueue_job_retry(
-                conn, last_job, title_id=row["title_id"], edition_id=edition_id
-            )
+            await queries.retry_failed_episodes(conn, title_id, [target])
+        except (queries.EpisodeRetryStale, ValueError):
+            return Response(status_code=409)
 
     return RedirectResponse("/library", status_code=302)
 
