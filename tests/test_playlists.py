@@ -22,7 +22,7 @@ from conftest import SESSION_COOKIE
 
 from orchestrator import reaper
 from orchestrator.config import get_settings
-from orchestrator.db import queries
+from orchestrator.db import error_journal, queries
 from orchestrator.main import app
 from orchestrator.storage import StorageUsage
 from orchestrator.web import routes_titles
@@ -99,7 +99,11 @@ def _storage_stub(monkeypatch):
 
 
 @pytest.fixture
-def client(signed_in):
+def client(signed_in, monkeypatch):
+    async def empty_failures(conn, *, edition_ids, playlist_ids):
+        return {}
+
+    monkeypatch.setattr(error_journal, "current_library_failures", empty_failures)
     app.state.db_pool = _DummyPool()
     transport = httpx.ASGITransport(app=app)
     return httpx.AsyncClient(

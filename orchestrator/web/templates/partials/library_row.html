@@ -1,4 +1,8 @@
 {% from "partials/icons.html" import copy as copy_icon, film_placeholder, queue_placeholder, chevron_down %}
+{% from "partials/error_report.html" import error_report %}
+{% macro refresh_warning(t) -%}
+<span class="library-row__refresh-warning" role="status" data-row-refresh-warning data-warning-text="{{ t('library.status.refresh_failed') }}"></span>
+{%- endmacro %}
 {#
   One Library row. Two kinds share this partial: a video row, in all four
   of its own states, and a playlist row, in its own states.
@@ -44,7 +48,8 @@
    the same template attribute, and the same confirmation forms. Because
    they match, the countdown tick and the
    confirmation handler in static/app.js already cover this row. #}
-<li class="library-row{% if row.refused %} library-row--failed{% endif %}" data-row-status="{{ 'preparing' if row.job_stage and row.status != 'pending_delete' else row.status }}"{% if row.job_stage and row.status != "pending_delete" %} data-job-stage="{{ row.job_stage }}"{% endif %} data-row-url="/playlists/{{ row.playlist_id }}/row"{% if row.status == "pending_delete" %} data-deadline="{{ (row.delete_at.timestamp() * 1000) | int }}"{% endif %}>
+{% set row_scope = "playlist-" ~ row.playlist_id %}
+<li class="library-row{% if row.refused %} library-row--failed{% endif %}" data-library-row-id="{{ row_scope }}" data-error-target="{{ row_scope }}"{% if row.job_id %} data-error-live-job="{{ row.job_id }}"{% endif %} data-row-status="{{ 'preparing' if row.job_stage and row.status != 'pending_delete' else row.status }}"{% if row.job_stage and row.status != "pending_delete" %} data-job-stage="{{ row.job_stage }}"{% endif %} data-row-url="/playlists/{{ row.playlist_id }}/row"{% if row.status == "pending_delete" %} data-deadline="{{ (row.delete_at.timestamp() * 1000) | int }}"{% endif %}>
   <div class="library-row__thumb library-row__thumb--placeholder">
     {{ queue_placeholder(cls="library-row__thumb-icon") }}
     <span class="visually-hidden">{{ t("library.thumbnail.placeholder_label") }}</span>
@@ -52,6 +57,7 @@
 
   <div class="library-row__body">
     <h2 class="library-row__title">{{ row.name }}</h2>
+    {{ refresh_warning(t) }}
 
     {# Empty wins over everything else because a build is never attempted
        against zero members. A live job (job_stage set) is checked next --
@@ -123,6 +129,12 @@
         {% endif %}
       </p>
     {% endif %}
+    {% if row.error_report %}
+      {% if row.member_count == 0 %}
+        <p class="library-row__reason">{{ reason_text(row.refused_reason_key, row.refused_reason_params) }}</p>
+      {% endif %}
+      {{ error_report(row.error_report, row_scope, t) }}
+    {% endif %}
   </div>
 
   {% if row.status == "pending_delete" %}
@@ -148,8 +160,8 @@
   {% else %}
   <div class="library-row__actions">
     {% if row.refused %}
-    <form method="post" action="/playlists/{{ row.playlist_id }}/retry">
-      <button type="submit" class="btn btn--secondary">{{ t("playlist.cta.build_again") }}</button>
+    <form method="post" action="/playlists/{{ row.playlist_id }}/retry" data-error-retry="{{ row_scope }}">
+      <button type="submit" class="btn btn--secondary" data-control="retry">{{ t("playlist.cta.build_again") }}</button>
     </form>
     {% endif %}
     <a class="btn btn--ghost" href="/playlists/{{ row.playlist_id }}/edit">{{ t("library.cta.edit") }}</a>
@@ -160,18 +172,21 @@
   {% endif %}
 </li>
 {% else %}
-<li class="library-row{% if row.title_status == 'failed' %} library-row--failed{% endif %}{% if row.is_series or row.film_editions %} library-row--series{% endif %}" data-title-id="{{ row.title_id }}" data-row-status="{{ 'preparing' if (row.is_series and row.job_stage) or row.film_edition_preparing else row.title_status }}"{% if row.job_stage %} data-job-stage="{{ row.job_stage }}"{% endif %} data-row-url="/library/{{ row.title_id }}/row"{% if row.title_status == "pending_delete" %} data-deadline="{{ (row.delete_at.timestamp() * 1000) | int }}"{% endif %}>
+{% set row_scope = "title-" ~ row.title_id %}
+<li class="library-row{% if row.title_status == 'failed' %} library-row--failed{% endif %}{% if row.is_series or row.film_editions %} library-row--series{% endif %}" data-library-row-id="{{ row_scope }}" data-error-target="{{ row_scope }}"{% if row.edition_id %} data-error-edition="{{ row.edition_id }}"{% endif %}{% if row.job_id and row.job_edition_id == row.edition_id %} data-error-live-job="{{ row.job_id }}"{% endif %} data-title-id="{{ row.title_id }}" data-row-status="{{ 'preparing' if (row.is_series and row.job_stage) or row.film_edition_preparing else row.title_status }}"{% if row.job_stage %} data-job-stage="{{ row.job_stage }}"{% endif %} data-row-url="/library/{{ row.title_id }}/row"{% if row.title_status == "pending_delete" %} data-deadline="{{ (row.delete_at.timestamp() * 1000) | int }}"{% endif %}>
 {% if row.title_status == "failed" %}
   {# No thumbnail slot at all on a failed row: a failed add is heading
      for dismissal, not a future thumbnail, and the reclaimed width goes to
      the reason text. #}
   <div class="library-row__body">
     <h2 class="library-row__title">{{ row.title_name }}</h2>
+    {{ refresh_warning(t) }}
     <p class="library-row__reason">{{ t("failed.reason_prefix").format(reason=t(row.failure_reason or "failed.reason.unknown")) }}</p>
+    {% if row.error_report %}{{ error_report(row.error_report, row_scope, t) }}{% endif %}
   </div>
   <div class="library-row__actions">
-    <form method="post" action="/library/{{ row.title_id }}/retry">
-      <button type="submit" class="btn btn--secondary">{{ t("library.cta.retry") }}</button>
+    <form method="post" action="/library/{{ row.title_id }}/retry" data-error-retry="{{ row_scope }}">
+      <button type="submit" class="btn btn--secondary" data-control="retry">{{ t("library.cta.retry") }}</button>
     </form>
     <form method="post" action="/library/{{ row.title_id }}/dismiss">
       <button type="submit" class="btn btn--ghost">{{ t("library.cta.dismiss") }}</button>
@@ -192,6 +207,7 @@
 
   <div class="library-row__body">
     <h2 class="library-row__title">{{ row.title_name }}</h2>
+    {{ refresh_warning(t) }}
 
     {% if row.is_series and row.job_stage %}
       {# The one combination the mutually-exclusive dispatch below cannot

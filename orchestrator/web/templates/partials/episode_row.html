@@ -35,8 +35,10 @@
   otherwise-identical copy buttons are never confused for one another
   across a poll's row replacement.
 #}
+{% from "partials/error_report.html" import error_report %}
 {% set address = public_base_url ~ "/v/" ~ row.slug ~ "/" ~ episode.number %}
-<li class="episode-row{% if episode.failed %} episode-row--failed{% endif %}" data-episode-id="{{ episode.episode_id }}">
+{% set episode_scope = "episode-" ~ episode.episode_id %}
+<li class="episode-row{% if episode.failed %} episode-row--failed{% endif %}" data-error-target="{{ episode_scope }}"{% if episode.edition_id %} data-error-edition="{{ episode.edition_id }}"{% endif %}{% if episode.job_id and episode.job_edition_id == episode.edition_id %} data-error-live-job="{{ episode.job_id }}"{% endif %}{% if episode.job_stage %} data-job-stage="{{ episode.job_stage }}"{% endif %} data-episode-id="{{ episode.episode_id }}">
   <div class="episode-row__head">
     <span class="episode-row__number">{{ episode.number }}</span>
     <span class="episode-row__address">{{ address }}</span>
@@ -102,7 +104,7 @@
          cancelling state already follows -- there is nothing to offer
          while the consumer or the reaper is still finishing the stop. #}
     {% elif episode.failed %}
-      <form method="post" action="/library/episode/{{ episode.episode_id }}/retry">
+      <form method="post" action="/library/episode/{{ episode.episode_id }}/retry" data-error-retry="{{ episode_scope }}">
         <button type="submit" class="btn btn--secondary" data-control="retry">{{ t("library.cta.retry") }}</button>
       </form>
       <a class="btn btn--ghost" href="{{ episode.add_edition_href }}" data-control="add-edition">{{ t("library.cta.add_edition") }}</a>
@@ -125,6 +127,8 @@
       </form>
     {% endif %}
   </div>
+
+  {% if episode.error_report %}{{ error_report(episode.error_report, episode_scope, t) }}{% endif %}
 
   {% if (episode.edition_count or 1) > 1 %}
     {# Nested edition disclosure: same <details> mechanism as the series'

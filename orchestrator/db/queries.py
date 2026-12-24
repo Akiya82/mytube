@@ -631,7 +631,8 @@ _LIBRARY_ROW_COLUMNS = """
     e.source_path AS source_path,
     e.source_codec AS source_codec, e.subtitle_burned_language AS subtitle_burned_language,
     e.subtitle_burned_title AS subtitle_burned_title, e.stereo_layout AS stereo_layout,
-    job.job_id AS job_id, job.job_kind AS job_kind, job.job_status AS job_status,
+    job.job_id AS job_id, job.job_edition_id AS job_edition_id,
+    job.job_kind AS job_kind, job.job_status AS job_status,
     job.job_db_stage AS job_db_stage, job.job_progress_pct AS job_progress_pct,
     job.job_eta_seconds AS job_eta_seconds, job.job_cancel_requested AS job_cancel_requested,
     job.job_queued_ahead AS job_queued_ahead, job.job_episode_number AS job_episode_number,
@@ -707,6 +708,7 @@ _LIBRARY_ROW_FROM = """
     LEFT JOIN editions e ON e.id = first_ep.default_edition_id
     LEFT JOIN LATERAL (
         SELECT j.id AS job_id, j.kind AS job_kind, j.status AS job_status,
+               j.edition_id AS job_edition_id,
                j.stage AS job_db_stage, j.progress_pct AS job_progress_pct,
                j.eta_seconds AS job_eta_seconds,
                j.cancel_requested AS job_cancel_requested,
@@ -843,7 +845,8 @@ async def episodes_for_library(
             e.stereo_layout AS stereo_layout,
             e.source_path AS source_path,
             (SELECT count(*) FROM editions e2 WHERE e2.episode_id = ep.id) AS edition_count,
-            job.job_id AS job_id, job.job_kind AS job_kind, job.job_status AS job_status,
+            job.job_id AS job_id, job.job_edition_id AS job_edition_id,
+            job.job_kind AS job_kind, job.job_status AS job_status,
             job.job_db_stage AS job_db_stage, job.job_progress_pct AS job_progress_pct,
             job.job_eta_seconds AS job_eta_seconds,
             job.job_cancel_requested AS job_cancel_requested,
@@ -864,6 +867,7 @@ async def episodes_for_library(
             -- describe the one actually converting, not a queued
             -- sibling edition.
             SELECT j.id AS job_id, j.kind AS job_kind, j.status AS job_status,
+                   j.edition_id AS job_edition_id,
                    j.stage AS job_db_stage, j.progress_pct AS job_progress_pct,
                    j.eta_seconds AS job_eta_seconds,
                    j.cancel_requested AS job_cancel_requested

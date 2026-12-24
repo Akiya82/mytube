@@ -6,11 +6,13 @@ test_add_form.py already uses -- no real Postgres, no real S3, quick-loop
 only.
 """
 
+import html
 import pathlib
 import re
 import time
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from datetime import datetime, timedelta, timezone
 
 import httpx
 import pytest
@@ -21,7 +23,8 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 from conftest import ADMIN_FQDN, SESSION_COOKIE, WORKER_TOKEN
 
 from orchestrator.config import get_settings
-from orchestrator.db import queries
+from orchestrator.db import error_journal, queries
+from orchestrator.error_reports import ErrorStage, ReportScreen, build_report
 from orchestrator.main import app
 from orchestrator.storage import StorageUsage
 from orchestrator.web import routes_titles
@@ -103,6 +106,8 @@ class _QueriesStub:
     editions_by_episode: dict = field(default_factory=dict)
     editions_for_library_calls: int = 0
     editions_for_library_episode_ids: list = field(default_factory=list)
+    failures: dict = field(default_factory=dict)
+    failure_batches: list = field(default_factory=list)
 
 
 @pytest.fixture
@@ -140,6 +145,10 @@ def queries_stub(monkeypatch):
     async def _playlist_rows(conn):
         return stub.playlist_rows
 
+    async def _current_failures(conn, *, edition_ids, playlist_ids):
+        stub.failure_batches.append((edition_ids, playlist_ids))
+        return stub.failures
+
     async def _editions_for_library(conn, episode_ids):
         stub.editions_for_library_calls += 1
         stub.editions_for_library_episode_ids = list(episode_ids)
@@ -155,6 +164,7 @@ def queries_stub(monkeypatch):
     monkeypatch.setattr(queries, "delete_failed_title", _delete_failed_title)
     monkeypatch.setattr(queries, "referenced_objects", _referenced_objects)
     monkeypatch.setattr(queries, "playlist_rows", _playlist_rows, raising=False)
+    monkeypatch.setattr(error_journal, "current_library_failures", _current_failures)
     monkeypatch.setattr(
         queries, "episodes_for_library", _episodes_for_library, raising=False
     )
@@ -1199,7 +1209,7 @@ async def test_no_stereo_badge_for_a_flat_layout(client, queries_stub):
     assert "chip--3d" not in resp.text
 
 
-async def test_failed_row_has_reason_prefix_no_copy_no_thumbnail(client, queries_stub):
+async def test_failed_row_has_reason_report_and_no_media_link_or_thumbnail(client, queries_stub):
     queries_stub.rows = [
         _row(title_status="failed", failure_reason="failed.reason.upload")
     ]
@@ -1208,9 +1218,90 @@ async def test_failed_row_has_reason_prefix_no_copy_no_thumbnail(client, queries
         resp = await client.get("/library")
 
     assert "Adding failed" in resp.text
-    assert "data-copy-text" not in resp.text
+    assert 'data-control="copy"' not in resp.text
+    assert 'data-control="copy-report"' in resp.text
+    assert "Copied from · Library" in resp.text
     assert "library-row__thumb" not in resp.text
     assert "Dismiss" in resp.text
+
+
+async def test_failed_reports_batch_default_editions_and_keep_episode_identity(client, queries_stub):
+    film = _row(title_status="failed", failure_reason="failed.reason.upload")
+    series = _row(episode_count=2, failed_count=1)
+    failed = _episode(
+        title_id=series["title_id"], edition_status="failed",
+        edition_failure_reason="failed.reason.upload",
+    )
+    ready = _episode(title_id=series["title_id"], number=2)
+    queries_stub.rows = [film, series]
+    queries_stub.row_by_id[series["title_id"]] = series
+    queries_stub.episodes_by_title[series["title_id"]] = [failed, ready]
+    report = build_report(
+        reason_key="failed.reason.upload", stage=ErrorStage.REMUX,
+        occurred_at=datetime(2026, 12, 24, tzinfo=timezone.utc), attempt=2,
+    )
+    report = replace(report, stderr_head="input A & B")
+    incident_id = uuid.uuid4()
+    queries_stub.failures[("edition", failed["edition_id"])] = error_journal.LibraryFailure(
+        incident_id, uuid.uuid4(), 2, report.occurred_at, report
+    )
+
+    async with client:
+        page = await client.get("/library")
+        fragment = await client.get(f"/library/{series['title_id']}/row")
+
+    assert queries_stub.failure_batches == [
+        ((film["edition_id"], failed["edition_id"]), ()), ((failed["edition_id"],), ())
+    ]
+    for response in (page, fragment):
+        assert response.status_code == 200
+        assert f'data-error-scope="episode-{failed["episode_id"]}" data-error-incident="{incident_id}"' in response.text
+        assert f'data-error-scope="episode-{ready["episode_id"]}"' not in response.text
+        assert "input A &amp; B" in response.text
+        assert report.render("en") in html.unescape(response.text)
+        assert report.render("en", screen=ReportScreen.LIBRARY) in html.unescape(response.text)
+
+
+async def test_library_report_lookup_ignores_older_attempt_and_survives_job_cleanup(db_conn):
+    playlist_id = await queries.create_playlist(db_conn, "Lookup fixture", f"fixture-{uuid.uuid4()}")
+    old_id = uuid.uuid4()
+    new_id = uuid.uuid4()
+    occurred = datetime(2026, 12, 24, tzinfo=timezone.utc)
+    await db_conn.execute(
+        """
+        INSERT INTO jobs (id, kind, playlist_id, status, attempts, finished_at, created_at)
+        VALUES ($1, 'playlist', $3, 'failed', 1, $4::timestamptz, $4),
+               ($2, 'playlist', $3, 'failed', 2, $4, $4 + interval '1 second')
+        """,
+        old_id, new_id, playlist_id, occurred,
+    )
+    report = build_report(
+        reason_key="playlist.refused.assembly", stage=ErrorStage.PLAYLIST,
+        occurred_at=occurred, attempt=1,
+    )
+    incident_id = await error_journal.record_terminal(
+        db_conn, event_id=f"job:{old_id}:1", playlist_id=playlist_id, report=report,
+    )
+
+    row = {
+        "playlist_id": playlist_id, "status": "active", "refused": True,
+        "refused_reason_key": "playlist.refused.storage_full", "job_stage": None,
+    }
+    await routes_titles.attach_library_reports(db_conn, [], [row], "en")
+    legacy_report = row["error_report"]
+    assert legacy_report["incident_id"] == f"{new_id}-2"
+    assert "Attempt · 2" in legacy_report["body"]
+    assert "Attempt · 1" not in legacy_report["body"]
+
+    current_report = replace(report, attempt=2, occurred_at=occurred + timedelta(seconds=1))
+    current_incident = await error_journal.record_terminal(
+        db_conn, event_id=f"job:{new_id}:2", playlist_id=playlist_id, report=current_report,
+    )
+    await db_conn.execute("DELETE FROM jobs WHERE id IN ($1, $2)", old_id, new_id)
+    await routes_titles.attach_library_reports(db_conn, [], [row], "en")
+    assert row["error_report"]["incident_id"] == str(current_incident)
+    assert row["error_report"]["body"] == current_report.render()
+    assert await db_conn.fetchval("SELECT id FROM error_incidents WHERE id=$1", incident_id) == incident_id
 
 
 async def test_dismiss_deletes_objects_before_rows_and_frees_slug(

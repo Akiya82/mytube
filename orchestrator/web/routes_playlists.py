@@ -36,7 +36,7 @@ from orchestrator.reaper import reap_playlists_once
 from orchestrator.resolve import external_base_url
 from orchestrator.signing import blob_path, sign_object_key
 from orchestrator.slugs import SlugError, normalize_slug, pick_unique_slug
-from orchestrator.web.routes_titles import derive_job_ui
+from orchestrator.web.routes_titles import attach_library_reports, derive_job_ui
 from orchestrator.web.templates import render, resolve_lang, translator
 
 logger = logging.getLogger(__name__)
@@ -486,15 +486,17 @@ async def playlist_row_fragment_route(playlist_id: str, request: Request):
         return Response(status_code=404)
 
     settings = get_settings()
+    lang = resolve_lang(request)
     pool = request.app.state.db_pool
     async with pool.acquire() as conn:
         row = await queries.playlist_row(conn, parsed)
         if row is None:
             return Response(status_code=404)
+        data = dict(row)
+        data["kind"] = "playlist"
+        derive_job_ui(data, settings, translator(lang))
+        await attach_library_reports(conn, [], [data], lang)
 
-    data = dict(row)
-    data["kind"] = "playlist"
-    derive_job_ui(data, settings, translator(resolve_lang(request)))
     return render(request, "partials/library_row.html", row=data)
 
 

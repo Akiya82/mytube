@@ -1,0 +1,23 @@
+{% from "partials/icons.html" import copy as copy_icon, chevron_down %}
+{% macro error_report(report, scope, t, collapsed=true) -%}
+<div class="error-report" data-error-scope="{{ scope }}" data-error-incident="{{ report.incident_id }}"{% if report.job_id %} data-error-job="{{ report.job_id }}"{% endif %}>
+  <div class="error-report__actions">
+    {% if collapsed %}
+    <button type="button" class="btn btn--ghost" data-error-toggle data-control="error-details"
+      aria-controls="error-text-{{ scope }}" aria-expanded="false">
+      {{ chevron_down(cls="btn__icon") }} {{ t("error_report.details") }}
+    </button>
+    {% endif %}
+    <button type="button" class="btn btn--secondary" data-control="copy-report"
+      data-copy-text="{{ report['copy'] }}" data-copy-done-label="{{ t('error_report.copied') }}">
+      {{ copy_icon(cls="btn__icon") }} {{ t("error_report.copy") }}
+    </button>
+  </div>
+  <pre class="error-report__text" id="error-text-{{ scope }}" tabindex="0" data-control="error-text"
+    aria-label="{{ t('error_report.details') }}"{% if collapsed %} hidden{% endif %}>{{ report.body }}</pre>
+  <span class="error-report__feedback" role="status" data-copy-feedback
+    data-copy-failed-label="{{ t('error_report.copy_fallback') }}"></span>
+  <textarea class="error-report__manual" data-copy-manual data-control="copy-manual" hidden readonly
+    aria-label="{{ t('error_report.copy') }}"></textarea>
+</div>
+{%- endmacro %}

@@ -1,6 +1,7 @@
 """Write safe reports alongside their owning transitions and read recent errors."""
 
 import json
+from dataclasses import dataclass
 from datetime import datetime
 from uuid import UUID
 
@@ -201,6 +202,64 @@ async def _reports_for(
         identifiers,
     )
     return {row[column]: read_report(row) for row in rows}
+
+
+@dataclass(frozen=True)
+class LibraryFailure:
+    incident_id: UUID | None
+    job_id: UUID | None
+    attempt: int | None
+    finished_at: datetime | None
+    report: SafeErrorReport | None
+
+
+async def current_library_failures(
+    conn: asyncpg.Connection, *, edition_ids: tuple[UUID, ...], playlist_ids: tuple[UUID, ...]
+) -> dict[tuple[str, UUID], LibraryFailure]:
+    """Resolve both row types in one batch, guarding against obsolete attempts."""
+    if not edition_ids and not playlist_ids:
+        return {}
+    rows = await conn.fetch(
+        """
+        WITH requested(kind, resource_id) AS (
+            SELECT 'edition', unnest($1::uuid[])
+            UNION ALL
+            SELECT 'playlist', unnest($2::uuid[])
+        ),
+        matching_jobs AS (
+            SELECT 'edition' AS kind, edition_id AS resource_id, id, attempts, finished_at, created_at
+            FROM jobs WHERE edition_id = ANY($1)
+            UNION ALL
+            SELECT 'playlist', playlist_id, id, attempts, finished_at, created_at
+            FROM jobs WHERE playlist_id = ANY($2)
+        ),
+        latest_jobs AS (
+            SELECT DISTINCT ON (kind, resource_id)
+                kind, resource_id, id, attempts, finished_at
+            FROM matching_jobs ORDER BY kind, resource_id, created_at DESC, id DESC
+        )
+        SELECT request.kind, request.resource_id, job.id AS job_id, job.attempts,
+            job.finished_at, incident.id AS incident_id, incident.report
+        FROM requested request
+        LEFT JOIN latest_jobs job USING (kind, resource_id)
+        LEFT JOIN LATERAL (
+            SELECT id, report
+            FROM error_incidents
+            WHERE ((request.kind = 'edition' AND edition_id = request.resource_id)
+                OR (request.kind = 'playlist' AND playlist_id = request.resource_id))
+                AND (job.id IS NULL OR terminal_event_id = 'job:' || job.id || ':' || job.attempts)
+            ORDER BY last_at DESC, id DESC LIMIT 1
+        ) incident ON true
+        """,
+        edition_ids, playlist_ids,
+    )
+    return {
+        (row["kind"], row["resource_id"]): LibraryFailure(
+            row["incident_id"], row["job_id"], row["attempts"], row["finished_at"],
+            read_report(row) if row["report"] is not None else None,
+        )
+        for row in rows
+    }
 
 
 async def prune(conn: asyncpg.Connection) -> int:

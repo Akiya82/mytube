@@ -54,7 +54,8 @@ from mytube_media.compat import ProbeError, audio_tracks, external_audio_track, 
 from mytube_media.share import ShareEscape, relative_to_root, safe_join
 from mytube_media.stereo3d import LAYOUTS as STEREO_LAYOUTS
 from orchestrator.config import get_settings
-from orchestrator.db import queries
+from orchestrator.db import error_journal, queries
+from orchestrator.error_reports import ErrorStage, ReportScreen, build_report
 from orchestrator.language import resolve_track_kind
 from orchestrator.media.add import (
     AudioChoiceRefused,
@@ -898,6 +899,65 @@ async def _attach_series_episodes(
             )
 
 
+async def attach_library_reports(conn, video_rows: list[dict], playlist_rows: list[dict], lang: str) -> None:
+    """Attach the current public report to each failed film, episode and playlist."""
+    targets = []
+    for row in video_rows:
+        if row.get("title_status") == "failed":
+            targets.append(("edition", row.get("edition_id"), row, row.get("failure_reason")))
+        else:
+            for episode in row.get("episodes", []):
+                if (
+                    episode["failed"] and not episode["job_stage"]
+                    and episode.get("episode_status") != "pending_delete"
+                ):
+                    targets.append((
+                        "edition", episode.get("edition_id"), episode, episode.get("edition_failure_reason"),
+                    ))
+    for row in playlist_rows:
+        if row.get("refused") and not row["job_stage"] and row.get("status") != "pending_delete":
+            targets.append(("playlist", row.get("playlist_id"), row, row.get("refused_reason_key")))
+
+    if not targets:
+        return
+    ids = {"edition": {}, "playlist": {}}
+    for kind, item_id, _, _ in targets:
+        if item_id is not None:
+            ids[kind][item_id] = None
+    failures = await error_journal.current_library_failures(
+        conn, edition_ids=tuple(ids["edition"]), playlist_ids=tuple(ids["playlist"])
+    )
+    t = translator(lang)
+    for kind, item_id, row, reason_key in targets:
+        failure = failures.get((kind, item_id))
+        report = failure.report if failure else None
+        incident_id = str(failure.incident_id) if failure and failure.incident_id else "legacy"
+        reason_key = reason_key or "failed.reason.unknown"
+        # A legacy report can render catalog metadata safely, but it does
+        # not have a persisted public version of dynamic reason parameters.
+        if t(reason_key) == reason_key or "{" in t(reason_key):
+            reason_key = "failed.reason.unknown"
+        if failure and failure.job_id and report is None:
+            incident_id = f"{failure.job_id}-{failure.attempt}"
+            if failure.finished_at:
+                report = build_report(
+                    reason_key=reason_key,
+                    stage=ErrorStage.PLAYLIST if kind == "playlist" else ErrorStage.ADD,
+                    occurred_at=failure.finished_at,
+                    attempt=failure.attempt,
+                )
+        if report is None:
+            body = t(reason_key)
+            copy = f"{body}\n{t('error_report.copied_from_library')}"
+        else:
+            body = report.render(lang)
+            copy = report.render(lang, screen=ReportScreen.LIBRARY)
+        row["error_report"] = {
+            "incident_id": incident_id, "body": body, "copy": copy,
+            "job_id": failure.job_id if failure else None,
+        }
+
+
 @router.get("/library")
 async def library_route(request: Request):
     """The library merges two sources into one newest-first list:
@@ -911,7 +971,8 @@ async def library_route(request: Request):
     optional technical fields.
     """
     settings = get_settings()
-    t = translator(resolve_lang(request))
+    lang = resolve_lang(request)
+    t = translator(lang)
     pool = request.app.state.db_pool
     async with pool.acquire() as conn:
         raw_rows = await queries.library_rows(conn)
@@ -927,6 +988,8 @@ async def library_route(request: Request):
         for row in playlist_rows:
             row["kind"] = "playlist"
             derive_job_ui(row, settings, t)
+
+        await attach_library_reports(conn, video_rows, playlist_rows, lang)
 
         rows = sorted(
             [*video_rows, *playlist_rows],
@@ -971,7 +1034,8 @@ async def library_row_fragment_route(title_id: str, request: Request):
         return Response(status_code=404)
 
     settings = get_settings()
-    t = translator(resolve_lang(request))
+    lang = resolve_lang(request)
+    t = translator(lang)
     pool = request.app.state.db_pool
     async with pool.acquire() as conn:
         row = await queries.library_row(conn, parsed)
@@ -981,6 +1045,7 @@ async def library_row_fragment_route(title_id: str, request: Request):
         await _attach_series_episodes(
             conn, settings, [data], t, apply_default_open=False
         )
+        await attach_library_reports(conn, [data], [], lang)
 
     return render(request, "partials/library_row.html", row=data)
 
