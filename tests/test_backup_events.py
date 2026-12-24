@@ -54,6 +54,10 @@ def _run_producer(fixture, *args, fail=False):
             "--rm",
             "--network",
             "none",
+            # Keep bind-mounted events readable by the host pytest process
+            # on a native Linux runner. The reader below has a separate UID.
+            "--user",
+            f"{os.getuid()}:{os.getgid()}",
             "--mount",
             f"type=bind,source={fixture},target=/fixture",
             "--mount",
@@ -65,7 +69,7 @@ def _run_producer(fixture, *args, fail=False):
             "-e",
             "MYTUBE_BACKUP_EVENTS_DIR=/fixture/events",
             "-e",
-            "MYTUBE_BACKUP_EVENTS_GID=10001",
+            f"MYTUBE_BACKUP_EVENTS_GID={os.getgid()}",
             "-e",
             f"FAIL_DUMP={int(fail)}",
             "--entrypoint",
@@ -136,7 +140,7 @@ def test_producer_one_shot_keeps_outcomes_until_consumer_starts(backup_fixture):
             "--mount",
             f"type=bind,source={backup_fixture / 'events'},target=/events",
             "--user",
-            "10001:10001",
+            f"{10002 if os.getuid() == 10001 else 10001}:{os.getgid()}",
             "--entrypoint",
             "sh",
             "postgres:16-alpine",

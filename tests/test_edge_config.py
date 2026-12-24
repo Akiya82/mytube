@@ -218,7 +218,10 @@ def _docker(*args, check=True):
 @pytest.fixture
 def edge_command(tmp_path):
     edge = TEMPLATE_PATH.parent
-    (tmp_path / "bucket").mkdir()
+    # The unprivileged nginx worker must be able to traverse these
+    # bind-mounted directories on Linux, where pytest's root is 0700.
+    tmp_path.chmod(0o755)
+    (tmp_path / "bucket").mkdir(mode=0o755)
     (tmp_path / "bucket" / f"{_TEST_EDITION}.mp4").write_bytes(b"fixture-body")
     (tmp_path / "not-found.mp4").write_text("fixture-stub")
     upstream = tmp_path / "upstream.conf"
