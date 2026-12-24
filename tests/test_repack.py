@@ -80,7 +80,9 @@ def midnight_logs(tmp_path):
     return tmp_path / "blob_access.log", logs, coverage, now
 
 
-def test_daily_edge_logs_cover_midnight_and_detect_a_fetch_in_yesterday_shard(midnight_logs):
+def test_daily_edge_logs_cover_midnight_and_detect_a_fetch_in_yesterday_shard(
+    midnight_logs,
+):
     legacy, (previous, current), coverage, now = midnight_logs
     uri = f"/blob/{EDITION}.mp4"
     assert repack.edge_log_window(legacy, uri, now=now) == (coverage, None)
@@ -94,7 +96,10 @@ def test_daily_edge_logs_cover_midnight_and_detect_a_fetch_in_yesterday_shard(mi
 @pytest.mark.parametrize("index", (0, 1))
 @pytest.mark.parametrize("failure", ("absent", "unreadable"))
 def test_daily_edge_logs_defer_when_a_required_shard_cannot_be_read(
-    midnight_logs, index, failure, monkeypatch,
+    midnight_logs,
+    index,
+    failure,
+    monkeypatch,
 ):
     legacy, logs, _, now = midnight_logs
     unavailable = logs[index]

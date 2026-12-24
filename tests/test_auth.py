@@ -322,7 +322,8 @@ async def _raise(exc):
 
 
 async def test_an_unexpected_session_check_error_has_no_operator_details(
-    operator_present, monkeypatch,
+    operator_present,
+    monkeypatch,
 ):
     async def fail_validation(request):
         raise RuntimeError("session-validation-canary")
@@ -330,7 +331,9 @@ async def test_an_unexpected_session_check_error_has_no_operator_details(
     monkeypatch.setattr(auth, "session_operator_id", fail_validation)
     transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
     async with httpx.AsyncClient(
-        transport=transport, base_url="https://testserver", cookies=SESSION_COOKIE,
+        transport=transport,
+        base_url="https://testserver",
+        cookies=SESSION_COOKIE,
     ) as client:
         response = await client.get("/library")
     assert response.status_code == 500

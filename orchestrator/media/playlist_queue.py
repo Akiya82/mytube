@@ -510,7 +510,9 @@ async def process_playlist_build(pool: asyncpg.Pool, job: PlaylistBuildJob) -> N
         await _discard(uploaded)
         await _finish(pool, job, outcome="cancelled")
     except Exception as exc:
-        logger.exception("playlist build %s failed during %s", job.playlist_id, failure_stage)
+        logger.exception(
+            "playlist build %s failed during %s", job.playlist_id, failure_stage
+        )
         await _discard(uploaded)
         reason_key = _reason_key_for(exc)
         await _finish(

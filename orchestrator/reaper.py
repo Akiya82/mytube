@@ -49,7 +49,9 @@ logger = logging.getLogger(__name__)
 POLL_INTERVAL_SECONDS = 30
 
 
-async def _delete_objects(keys: Sequence[str], operation: Operation, resource: UUID) -> bool:
+async def _delete_objects(
+    keys: Sequence[str], operation: Operation, resource: UUID
+) -> bool:
     """Report one deletion attempt for the resource after trying every key."""
     failed = False
     for key in keys:
@@ -160,7 +162,9 @@ async def reap_playlists_once(pool: asyncpg.Pool) -> None:
         sign_ttl_seconds = get_settings().sign_ttl_seconds
         for artifact in await queries.due_for_reclaim_artifacts(conn, sign_ttl_seconds):
             if not await _delete_objects(
-                [artifact["object_key"]], Operation.DELETE_SUPERSEDED_ARTIFACT, artifact["id"]
+                [artifact["object_key"]],
+                Operation.DELETE_SUPERSEDED_ARTIFACT,
+                artifact["id"],
             ):
                 continue
             await queries.delete_playlist_artifact(conn, artifact["id"])
@@ -267,7 +271,9 @@ async def sweep_stale_jobs(pool: asyncpg.Pool) -> None:
                     )
                 else:
                     await queries.requeue_job(
-                        conn, job_id, attempt=row["attempts"],
+                        conn,
+                        job_id,
+                        attempt=row["attempts"],
                         stale_after_seconds=JOB_STALE_SECONDS,
                     )
             except Exception:

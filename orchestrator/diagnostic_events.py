@@ -67,7 +67,11 @@ def observe(
 
 
 async def _write_outcome(conn: asyncpg.Connection, outcome: _Outcome) -> None:
-    stage = ErrorStage.STORAGE if outcome.operation is Operation.STORAGE_LIST else ErrorStage.REAPER
+    stage = (
+        ErrorStage.STORAGE
+        if outcome.operation is Operation.STORAGE_LIST
+        else ErrorStage.REAPER
+    )
     scope = {
         "producer": stage.value,
         "operation": outcome.operation.value,
@@ -75,10 +79,14 @@ async def _write_outcome(conn: asyncpg.Connection, outcome: _Outcome) -> None:
         "event_id": outcome.event_id,
     }
     if outcome.succeeded:
-        await error_journal.record_recovery(conn, occurred_at=outcome.occurred_at, **scope)
+        await error_journal.record_recovery(
+            conn, occurred_at=outcome.occurred_at, **scope
+        )
     else:
         report = build_report(
-            reason_key=f"diagnostic.{stage.value}", stage=stage, occurred_at=outcome.occurred_at
+            reason_key=f"diagnostic.{stage.value}",
+            stage=stage,
+            occurred_at=outcome.occurred_at,
         )
         await error_journal.record_failure(conn, report=report, **scope)
 
@@ -130,7 +138,9 @@ async def record_log_import_failure(
     """Record a definitive failed import attempt. Reuse its ID on redelivery."""
     scope = _import_scope(source_id, operation, event_id)
     report = build_report(
-        reason_key="diagnostic.log_import", stage=ErrorStage.LOG_IMPORT, occurred_at=occurred_at
+        reason_key="diagnostic.log_import",
+        stage=ErrorStage.LOG_IMPORT,
+        occurred_at=occurred_at,
     )
     return await error_journal.record_failure(conn, report=report, **scope)
 

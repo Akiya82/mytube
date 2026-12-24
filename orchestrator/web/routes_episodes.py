@@ -206,7 +206,9 @@ async def cancel_episode_route(episode_id: str, request: Request):
 
 @router.post("/library/episode/{episode_id}/retry")
 async def retry_episode_route(
-    episode_id: str, request: Request, episode_choice: Annotated[str | None, Form()] = None,
+    episode_id: str,
+    request: Request,
+    episode_choice: Annotated[str | None, Form()] = None,
 ):
     """Retry one episode's current failed default edition through the shared transaction."""
     parsed = _parse_uuid(episode_id)
@@ -222,8 +224,17 @@ async def retry_episode_route(
         title_id = row["title_id"]
         try:
             if episode_choice is None:
-                candidates = (await queries.episode_retry_candidates(conn, [title_id])).get(title_id, [])
-                target = next((item.target for item in candidates if item.target.episode_id == parsed), None)
+                candidates = (
+                    await queries.episode_retry_candidates(conn, [title_id])
+                ).get(title_id, [])
+                target = next(
+                    (
+                        item.target
+                        for item in candidates
+                        if item.target.episode_id == parsed
+                    ),
+                    None,
+                )
             else:
                 target = queries.EpisodeRetryTarget.from_choice(episode_choice)
             if target is None or target.episode_id != parsed:
@@ -727,7 +738,9 @@ async def move_confirm_route(
                     number_value=number,
                     selected_target_title_id=target_title_id,
                     conflict_number=conflict.number,
-                    suggested_number=nearest_free_episode_number(conflict.number, taken),
+                    suggested_number=nearest_free_episode_number(
+                        conflict.number, taken
+                    ),
                     selected_candidate=existing_target,
                 )
             new_slug = existing_target["slug"]

@@ -104,7 +104,9 @@ def daily_log_path(legacy: Path, day: date) -> Path:
     return daily_log_directory(legacy) / f"blob_access.{day.isoformat()}.log"
 
 
-def _report_paths(legacy: Path, since: datetime | None, include_daily: bool) -> list[Path]:
+def _report_paths(
+    legacy: Path, since: datetime | None, include_daily: bool
+) -> list[Path]:
     if not include_daily or legacy.name != "blob_access.log":
         return [legacy]
     paths = [legacy] if legacy.exists() else []
@@ -155,7 +157,9 @@ def _align_master_line_range(offset_str: str | None, slice_size: int) -> str | N
     return f"bytes={aligned}-{aligned + slice_size - 1}"
 
 
-def cache_report(log_path: str, since: str | None = None, *, include_daily: bool = True) -> int:
+def cache_report(
+    log_path: str, since: str | None = None, *, include_daily: bool = True
+) -> int:
     """Report storage re-fetches in the legacy and daily cache audit logs.
 
     An explicit path can opt out of looking for daily siblings.

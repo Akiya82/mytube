@@ -59,16 +59,58 @@ _BEGIN_SECRET = re.compile(r"-{2,}\s*BEGIN\b.*(?:KEY|TOKEN|SECRET|CERTIFICATE)",
 _END_SECRET = re.compile(r"-{2,}\s*END\b.*(?:KEY|TOKEN|SECRET|CERTIFICATE)", re.I)
 _QUOTED = re.compile(r"""(?P<quote>['"])(?P<value>.*?)(?P=quote)""")
 
-_FLAGS = frozenset({
-    "-an", "-copyts", "-hide_banner", "-nostats", "-nostdin", "-sn", "-vn", "-y",
-})
-_VALUE_OPTIONS = frozenset({
-    "ac", "af", "ar", "b", "bf", "bufsize", "c", "codec", "crf", "f",
-    "filter_complex", "fps_mode", "frames", "g", "hwaccel", "keyint_min",
-    "level", "loglevel", "map", "map_chapters", "map_metadata", "maxrate",
-    "movflags", "pix_fmt", "preset", "profile", "progress", "qp", "rc", "r",
-    "ss", "t", "threads", "tune", "v", "vf",
-})
+_FLAGS = frozenset(
+    {
+        "-an",
+        "-copyts",
+        "-hide_banner",
+        "-nostats",
+        "-nostdin",
+        "-sn",
+        "-vn",
+        "-y",
+    }
+)
+_VALUE_OPTIONS = frozenset(
+    {
+        "ac",
+        "af",
+        "ar",
+        "b",
+        "bf",
+        "bufsize",
+        "c",
+        "codec",
+        "crf",
+        "f",
+        "filter_complex",
+        "fps_mode",
+        "frames",
+        "g",
+        "hwaccel",
+        "keyint_min",
+        "level",
+        "loglevel",
+        "map",
+        "map_chapters",
+        "map_metadata",
+        "maxrate",
+        "movflags",
+        "pix_fmt",
+        "preset",
+        "profile",
+        "progress",
+        "qp",
+        "rc",
+        "r",
+        "ss",
+        "t",
+        "threads",
+        "tune",
+        "v",
+        "vf",
+    }
+)
 _OPTION = re.compile(r"-([a-z][a-z0-9_]*)(?::[avsdt](?::\d+)?)?")
 _OPTION_VALUE = re.compile(r"[A-Za-z0-9_+:.,=?!\[\]()* -]{1,512}")
 
@@ -104,16 +146,30 @@ class ReportScreen(StrEnum):
 
 _LABELS = {
     "en": {
-        "reason": "Reason", "stage": "Stage", "time": "Time (UTC)",
-        "converter": "Converter", "attempt": "Attempt", "command": "FFmpeg",
-        "omitted": "Some output omitted", "copied": "Copied from",
-        "library": "Library", "journal": "Error journal", "error_page": "Error page",
+        "reason": "Reason",
+        "stage": "Stage",
+        "time": "Time (UTC)",
+        "converter": "Converter",
+        "attempt": "Attempt",
+        "command": "FFmpeg",
+        "omitted": "Some output omitted",
+        "copied": "Copied from",
+        "library": "Library",
+        "journal": "Error journal",
+        "error_page": "Error page",
     },
     "ru": {
-        "reason": "Причина", "stage": "Этап", "time": "Время (UTC)",
-        "converter": "Конвертер", "attempt": "Попытка", "command": "FFmpeg",
-        "omitted": "Часть вывода пропущена", "copied": "Скопировано с экрана",
-        "library": "Библиотека", "journal": "Журнал ошибок", "error_page": "Страница ошибки",
+        "reason": "Причина",
+        "stage": "Этап",
+        "time": "Время (UTC)",
+        "converter": "Конвертер",
+        "attempt": "Попытка",
+        "command": "FFmpeg",
+        "omitted": "Часть вывода пропущена",
+        "copied": "Скопировано с экрана",
+        "library": "Библиотека",
+        "journal": "Журнал ошибок",
+        "error_page": "Страница ошибки",
     },
 }
 _STAGE_NAMES_RU = {
@@ -139,11 +195,17 @@ _STAGE_NAMES_RU = {
     ErrorStage.INTERFACE: "Интерфейс",
 }
 _DIAGNOSTIC_REASONS = {
-    "diagnostic.storage": ("Storage operation failed.", "Операция с хранилищем завершилась ошибкой."),
+    "diagnostic.storage": (
+        "Storage operation failed.",
+        "Операция с хранилищем завершилась ошибкой.",
+    ),
     "diagnostic.reaper": ("Cleanup failed.", "Не удалось выполнить очистку."),
     "diagnostic.backup": ("Backup failed.", "Не удалось создать резервную копию."),
     "diagnostic.log_import": ("Log import failed.", "Не удалось импортировать журнал."),
-    "diagnostic.interface": ("Could not load the page.", "Не удалось открыть страницу."),
+    "diagnostic.interface": (
+        "Could not load the page.",
+        "Не удалось открыть страницу.",
+    ),
 }
 
 
@@ -157,17 +219,25 @@ def _reason_text(key: str, locale: str) -> str:
 
 
 def _reason_key(key: str) -> str:
-    if key in _DIAGNOSTIC_REASONS or key in {"reason.unreadable", "reason.storage_full"}:
+    if key in _DIAGNOSTIC_REASONS or key in {
+        "reason.unreadable",
+        "reason.storage_full",
+    }:
         return key
-    if key.startswith(("failed.reason.", "playlist.refused.")) and _reason_text(key, "en") != key:
+    if (
+        key.startswith(("failed.reason.", "playlist.refused."))
+        and _reason_text(key, "en") != key
+    ):
         return key
     return _FALLBACK_REASON
 
 
 def _clean_controls(value: str) -> str:
     return "".join(
-        character for character in value
-        if character in "\n\t" or unicodedata.category(character) not in {"Cc", "Cf", "Cs"}
+        character
+        for character in value
+        if character in "\n\t"
+        or unicodedata.category(character) not in {"Cc", "Cf", "Cs"}
     )
 
 
@@ -178,7 +248,11 @@ def _safe_basename(value: str | None) -> str | None:
     if not _MEDIA_FILE.fullmatch(basename) or _SENSITIVE.search(basename):
         return None
     stem, _, _extension = basename.rpartition(".")
-    if _NETWORK.search(stem) or _OPAQUE.search(stem) or any(c in basename for c in "?:&=%"):
+    if (
+        _NETWORK.search(stem)
+        or _OPAQUE.search(stem)
+        or any(c in basename for c in "?:&=%")
+    ):
         return None
     return basename
 
@@ -251,7 +325,9 @@ def _sanitize_stderr(value: str, names: frozenset[str]) -> str:
                 drop_next_value = line.rstrip().endswith((":", "="))
             elif drop_next_value:
                 drop_next_value = not line.strip()
-            elif drop_continuation and (line.startswith((" ", "\t")) or not line.strip()):
+            elif drop_continuation and (
+                line.startswith((" ", "\t")) or not line.strip()
+            ):
                 continue
             else:
                 output.append(_sanitize_line(line, names))
@@ -270,8 +346,11 @@ def _sanitize_argv(argv: tuple[str, ...], names: frozenset[str]) -> tuple[str, .
             if expects == "file":
                 result.append(_known_basename(arg, names) or _REDACTED)
             elif (
-                expects == "value" and _OPTION_VALUE.fullmatch(arg)
-                and not any(regex.search(arg) for regex in (_SENSITIVE, _NETWORK, _OPAQUE))
+                expects == "value"
+                and _OPTION_VALUE.fullmatch(arg)
+                and not any(
+                    regex.search(arg) for regex in (_SENSITIVE, _NETWORK, _OPAQUE)
+                )
             ):
                 result.append(arg)
             else:
@@ -333,11 +412,15 @@ class SafeErrorReport:
         if payload["version"] != _VERSION:
             raise ValueError("Unsupported error report version")
         return cls(
-            reason_key=payload["reason_key"], stage=ErrorStage(payload["stage"]),
+            reason_key=payload["reason_key"],
+            stage=ErrorStage(payload["stage"]),
             occurred_at=datetime.fromisoformat(payload["occurred_at"]),
-            attempt=payload["attempt"], converter_alias=payload["converter_alias"],
-            command=payload["command"], stderr_head=payload["stderr_head"],
-            stderr_tail=payload["stderr_tail"], omitted=payload["omitted"],
+            attempt=payload["attempt"],
+            converter_alias=payload["converter_alias"],
+            command=payload["command"],
+            stderr_head=payload["stderr_head"],
+            stderr_tail=payload["stderr_tail"],
+            omitted=payload["omitted"],
         )
 
     def reason_text(self, locale: str) -> str:
@@ -345,7 +428,8 @@ class SafeErrorReport:
 
     def stage_text(self, locale: str) -> str:
         return (
-            _STAGE_NAMES_RU[self.stage] if locale == "ru"
+            _STAGE_NAMES_RU[self.stage]
+            if locale == "ru"
             else self.stage.value.replace("_", " ").capitalize()
         )
 
@@ -391,7 +475,11 @@ def build_report(
     """
     if occurred_at.tzinfo is None or occurred_at.utcoffset() is None:
         raise ValueError("Error report time must be timezone aware")
-    alias = converter_alias if converter_alias and _ALIAS.fullmatch(converter_alias) else None
+    alias = (
+        converter_alias
+        if converter_alias and _ALIAS.fullmatch(converter_alias)
+        else None
+    )
     command = head = tail = ""
     omitted = False
     if ffmpeg is not None:
@@ -400,13 +488,19 @@ def build_report(
             # The caller supplies the known edition scratch filename.
             destination = destination_basename
         names = frozenset(filter(None, (_safe_basename(source_basename), destination)))
-        command, command_cut = _crop(shlex.join(_sanitize_argv(ffmpeg.argv, names)), _ARGUMENT_BYTES)
+        command, command_cut = _crop(
+            shlex.join(_sanitize_argv(ffmpeg.argv, names)), _ARGUMENT_BYTES
+        )
         if ffmpeg.stderr_omitted:
             # An arbitrary byte edge can land inside a path or credential.
             raw_head = ffmpeg.stderr_head.rpartition("\n")[0]
             raw_tail = ffmpeg.stderr_tail.partition("\n")[2]
-            head, head_cut = _crop(_sanitize_stderr(raw_head, names), _STDERR_EDGE_BYTES)
-            tail, tail_cut = _crop(_sanitize_stderr(raw_tail, names), _STDERR_EDGE_BYTES, tail=True)
+            head, head_cut = _crop(
+                _sanitize_stderr(raw_head, names), _STDERR_EDGE_BYTES
+            )
+            tail, tail_cut = _crop(
+                _sanitize_stderr(raw_tail, names), _STDERR_EDGE_BYTES, tail=True
+            )
         else:
             output = _sanitize_stderr(ffmpeg.stderr_head + ffmpeg.stderr_tail, names)
             if len(output.encode("utf-8")) <= 2 * _STDERR_EDGE_BYTES:
@@ -414,10 +508,23 @@ def build_report(
             else:
                 head, head_cut = _crop(output, _STDERR_EDGE_BYTES)
                 tail, tail_cut = _crop(output, _STDERR_EDGE_BYTES, tail=True)
-        omitted = ffmpeg.argv_omitted or ffmpeg.stderr_omitted or command_cut or head_cut or tail_cut
+        omitted = (
+            ffmpeg.argv_omitted
+            or ffmpeg.stderr_omitted
+            or command_cut
+            or head_cut
+            or tail_cut
+        )
     return SafeErrorReport(
-        reason_key=_reason_key(reason_key), stage=ErrorStage(stage),
+        reason_key=_reason_key(reason_key),
+        stage=ErrorStage(stage),
         occurred_at=occurred_at.astimezone(timezone.utc),
-        attempt=attempt if type(attempt) is int and 0 <= attempt <= 2_147_483_647 else None,
-        converter_alias=alias, command=command, stderr_head=head, stderr_tail=tail, omitted=omitted,
+        attempt=attempt
+        if type(attempt) is int and 0 <= attempt <= 2_147_483_647
+        else None,
+        converter_alias=alias,
+        command=command,
+        stderr_head=head,
+        stderr_tail=tail,
+        omitted=omitted,
     )

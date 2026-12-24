@@ -867,8 +867,11 @@ async def _attach_series_episodes(
     retry_candidates = await queries.episode_retry_candidates(
         conn,
         [
-            row["title_id"] for row in rows if row.get("is_series")
-            and row.get("failed_count") and row["title_status"] != "pending_delete"
+            row["title_id"]
+            for row in rows
+            if row.get("is_series")
+            and row.get("failed_count")
+            and row["title_status"] != "pending_delete"
         ],
     )
 
@@ -897,7 +900,10 @@ async def _attach_series_episodes(
         episodes = episodes_by_title.get(row["title_id"], [])
         row["episodes"] = episodes
         row["retry_candidates"] = retry_candidates.get(row["title_id"], [])
-        retry_by_episode = {item.target.episode_id: item.target.choice for item in row["retry_candidates"]}
+        retry_by_episode = {
+            item.target.episode_id: item.target.choice
+            for item in row["retry_candidates"]
+        }
         for episode in episodes:
             episode["retry_choice"] = retry_by_episode.get(episode["episode_id"])
         film_editions = editions_by_episode.get(row.get("film_episode_id"), [])
@@ -911,24 +917,40 @@ async def _attach_series_episodes(
             )
 
 
-async def attach_library_reports(conn, video_rows: list[dict], playlist_rows: list[dict], lang: str) -> None:
+async def attach_library_reports(
+    conn, video_rows: list[dict], playlist_rows: list[dict], lang: str
+) -> None:
     """Attach the current public report to each failed film, episode and playlist."""
     targets = []
     for row in video_rows:
         if row.get("title_status") == "failed" and not row.get("is_series"):
-            targets.append(("edition", row.get("edition_id"), row, row.get("failure_reason")))
+            targets.append(
+                ("edition", row.get("edition_id"), row, row.get("failure_reason"))
+            )
         else:
             for episode in row.get("episodes", []):
                 if (
-                    episode["failed"] and not episode["job_stage"]
+                    episode["failed"]
+                    and not episode["job_stage"]
                     and episode.get("episode_status") != "pending_delete"
                 ):
-                    targets.append((
-                        "edition", episode.get("edition_id"), episode, episode.get("edition_failure_reason"),
-                    ))
+                    targets.append(
+                        (
+                            "edition",
+                            episode.get("edition_id"),
+                            episode,
+                            episode.get("edition_failure_reason"),
+                        )
+                    )
     for row in playlist_rows:
-        if row.get("refused") and not row["job_stage"] and row.get("status") != "pending_delete":
-            targets.append(("playlist", row.get("playlist_id"), row, row.get("refused_reason_key")))
+        if (
+            row.get("refused")
+            and not row["job_stage"]
+            and row.get("status") != "pending_delete"
+        ):
+            targets.append(
+                ("playlist", row.get("playlist_id"), row, row.get("refused_reason_key"))
+            )
 
     if not targets:
         return
@@ -943,7 +965,9 @@ async def attach_library_reports(conn, video_rows: list[dict], playlist_rows: li
     for kind, item_id, row, reason_key in targets:
         failure = failures.get((kind, item_id))
         report = failure.report if failure else None
-        incident_id = str(failure.incident_id) if failure and failure.incident_id else "legacy"
+        incident_id = (
+            str(failure.incident_id) if failure and failure.incident_id else "legacy"
+        )
         reason_key = reason_key or "failed.reason.unknown"
         # A legacy report can render catalog metadata safely, but it does
         # not have a persisted public version of dynamic reason parameters.
@@ -965,7 +989,9 @@ async def attach_library_reports(conn, video_rows: list[dict], playlist_rows: li
             body = report.render(lang)
             copy = report.render(lang, screen=ReportScreen.LIBRARY)
         row["error_report"] = {
-            "incident_id": incident_id, "body": body, "copy": copy,
+            "incident_id": incident_id,
+            "body": body,
+            "copy": copy,
             "job_id": failure.job_id if failure else None,
         }
 
@@ -1023,7 +1049,10 @@ async def library_route(request: Request):
     except ValueError:
         retry_title_id, queued_count = None, 0
     for row in video_rows:
-        if row["title_id"] == retry_title_id and 0 < queued_count <= row["episode_count"]:
+        if (
+            row["title_id"] == retry_title_id
+            and 0 < queued_count <= row["episode_count"]
+        ):
             row["retry_result"] = t("retry_episodes.queued").format(count=queued_count)
 
     return render(
@@ -1222,16 +1251,25 @@ async def cancel_route(title_id: str, request: Request):
     return RedirectResponse("/library", status_code=302)
 
 
-def _render_retry_choices(request, row, candidates, *, selected=(), unavailable=(), status_code=200):
+def _render_retry_choices(
+    request, row, candidates, *, selected=(), unavailable=(), status_code=200
+):
     template = (
         "partials/retry_episodes_form.html"
         if request.headers.get("x-mytube-retry") == "fragment"
         else "retry_failed_episodes.html"
     )
     return render(
-        request, template, status_code=status_code, title_id=row["title_id"],
-        series_name=row["title_name"], candidates=candidates, selected=selected,
-        unavailable=unavailable, stale=status_code == 409, in_dialog=template.startswith("partials"),
+        request,
+        template,
+        status_code=status_code,
+        title_id=row["title_id"],
+        series_name=row["title_name"],
+        candidates=candidates,
+        selected=selected,
+        unavailable=unavailable,
+        stale=status_code == 409,
+        in_dialog=template.startswith("partials"),
     )
 
 
@@ -1246,13 +1284,16 @@ async def retry_choices_route(title_id: str, request: Request):
         row = await queries.library_row(conn, parsed)
         if row is None or (row.get("episode_count") or 1) <= 1:
             return Response(status_code=404)
-        candidates = (await queries.episode_retry_candidates(conn, [parsed])).get(parsed, [])
+        candidates = (await queries.episode_retry_candidates(conn, [parsed])).get(
+            parsed, []
+        )
     return _render_retry_choices(request, row, candidates)
 
 
 @router.post("/library/{title_id}/retry")
 async def retry_route(
-    title_id: str, request: Request,
+    title_id: str,
+    request: Request,
     episode_choice: Annotated[list[str] | None, Form()] = None,
     episode_selection: Annotated[bool, Form()] = False,
 ):
@@ -1275,9 +1316,13 @@ async def retry_route(
             async with conn.transaction():
                 edition_id = row["edition_id"]
                 last_job = await queries.last_job_for_edition(conn, edition_id)
-                if last_job is None or not await queries.requeue_edition(conn, edition_id):
+                if last_job is None or not await queries.requeue_edition(
+                    conn, edition_id
+                ):
                     return Response(status_code=404)
-                await queries.enqueue_job_retry(conn, last_job, title_id=parsed, edition_id=edition_id)
+                await queries.enqueue_job_retry(
+                    conn, last_job, title_id=parsed, edition_id=edition_id
+                )
             return RedirectResponse("/library", status_code=302)
 
         targets = []
@@ -1295,7 +1340,9 @@ async def retry_route(
                 if malformed:
                     raise queries.EpisodeRetryStale
             else:
-                candidates = (await queries.episode_retry_candidates(conn, [parsed])).get(parsed, [])
+                candidates = (
+                    await queries.episode_retry_candidates(conn, [parsed])
+                ).get(parsed, [])
                 if len(candidates) != 1:
                     return _render_retry_choices(request, row, candidates)
                 targets = [candidates[0].target]
@@ -1303,20 +1350,32 @@ async def retry_route(
         except queries.EpisodeRetryStale:
             candidates = (
                 (await queries.episode_retry_candidates(conn, [parsed])).get(parsed, [])
-                if is_series else []
+                if is_series
+                else []
             )
             available = {item.target for item in candidates}
             selected = {target.choice for target in targets if target in available}
             unavailable = await queries.retry_episode_numbers(
-                conn, parsed, [target.episode_id for target in targets if target not in available],
+                conn,
+                parsed,
+                [target.episode_id for target in targets if target not in available],
             )
             return _render_retry_choices(
-                request, row, candidates, selected=selected, unavailable=unavailable, status_code=409,
+                request,
+                row,
+                candidates,
+                selected=selected,
+                unavailable=unavailable,
+                status_code=409,
             )
     if request.headers.get("x-mytube-retry") == "fragment":
-        message = translator(resolve_lang(request))("retry_episodes.queued").format(count=count)
+        message = translator(resolve_lang(request))("retry_episodes.queued").format(
+            count=count
+        )
         return JSONResponse({"queued": count, "message": message})
-    return RedirectResponse(f"/library?retry_title={parsed}&queued={count}", status_code=302)
+    return RedirectResponse(
+        f"/library?retry_title={parsed}&queued={count}", status_code=302
+    )
 
 
 @router.post("/library/{title_id}/delete")

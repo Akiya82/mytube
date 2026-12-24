@@ -2132,9 +2132,14 @@ async def test_a_late_move_collision_uses_fresh_numbers_and_keeps_batch_choices(
 
     monkeypatch.setattr(routes_folder, "render", capture)
     form = _horimiya_form(
-        title_mode="existing", target_title_id="target-t1", move_0="1",
-        episode_number_0="02", episode_number_1="3", episode_number_2="5",
-        name="Alternate name", slug="alternate-slug",
+        title_mode="existing",
+        target_title_id="target-t1",
+        move_0="1",
+        episode_number_0="02",
+        episode_number_1="3",
+        episode_number_2="5",
+        name="Alternate name",
+        slug="alternate-slug",
     )
     async with web_client:
         response = await web_client.post("/add-folder/Horimiya", data=form)

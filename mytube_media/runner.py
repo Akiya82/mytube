@@ -94,7 +94,10 @@ class FfmpegStderrCapture:
         tail_bytes = pending + self._tail
         tail = tail_bytes[-_STDERR_EDGE_BYTES:].decode("utf-8", errors="ignore")
         return FfmpegFailureContext(
-            stage, tuple(bounded_argv), head, tail,
+            stage,
+            tuple(bounded_argv),
+            head,
+            tail,
             self._omitted or len(tail_bytes) > _STDERR_EDGE_BYTES,
             len(bounded_argv) != len(argv),
         )
@@ -107,7 +110,9 @@ class FfmpegStderrCapture:
 class FfmpegFailed(Exception):
     """The process failed, with bounded stderr for classification and reports."""
 
-    def __init__(self, stderr_tail: str, *, context: FfmpegFailureContext | None = None):
+    def __init__(
+        self, stderr_tail: str, *, context: FfmpegFailureContext | None = None
+    ):
         self.stderr_tail = stderr_tail
         self.context = context
         super().__init__("FFmpeg conversion failed")

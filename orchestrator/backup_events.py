@@ -19,7 +19,6 @@ import asyncpg
 from orchestrator.db import error_journal
 from orchestrator.error_reports import ErrorStage, build_report
 
-
 _EVENT_DIR = Path("/var/lib/mytube/backup-events")
 _MAX_RECORD_BYTES = 512
 _BATCH_SIZE = 32
@@ -80,7 +79,11 @@ def _read_outcome(directory: int, name: str) -> _Outcome:
         record = json.loads(payload.decode("utf-8"), object_pairs_hook=_unique_fields)
     except ValueError:
         raise _InvalidOutcome() from None
-    if event_id.version != 4 or str(event_id) != identifier or not isinstance(record, dict):
+    if (
+        event_id.version != 4
+        or str(event_id) != identifier
+        or not isinstance(record, dict)
+    ):
         raise _InvalidOutcome()
     outcome = record.get("outcome")
     if outcome not in ("succeeded", "failed"):
@@ -97,7 +100,9 @@ def _read_outcome(directory: int, name: str) -> _Outcome:
     if record != expected or type(record["version"]) is not int:
         raise _InvalidOutcome()
     timestamp = datetime.fromtimestamp(int(seconds), tz=timezone.utc)
-    return _Outcome(event_id, timestamp.replace(microsecond=int(microseconds)), succeeded)
+    return _Outcome(
+        event_id, timestamp.replace(microsecond=int(microseconds)), succeeded
+    )
 
 
 def _acknowledge(directory: int, name: str) -> None:
@@ -122,7 +127,8 @@ async def _write_outcome(pool: asyncpg.Pool, outcome: _Outcome) -> None:
                 )
             else:
                 report = build_report(
-                    reason_key="diagnostic.backup", stage=ErrorStage.BACKUP,
+                    reason_key="diagnostic.backup",
+                    stage=ErrorStage.BACKUP,
                     occurred_at=outcome.occurred_at,
                 )
                 await error_journal.record_failure(conn, report=report, **scope)
@@ -144,8 +150,10 @@ def _pending_names(directory: int) -> list[str]:
             return heapq.nsmallest(
                 _BATCH_SIZE,
                 (
-                    entry.name for entry in entries
-                    if entry.name.endswith(".json") and not entry.is_dir(follow_symlinks=False)
+                    entry.name
+                    for entry in entries
+                    if entry.name.endswith(".json")
+                    and not entry.is_dir(follow_symlinks=False)
                 ),
             )
     finally:
@@ -173,7 +181,9 @@ async def consume_backup_events(pool: asyncpg.Pool, spool: Path) -> None:
         os.close(directory)
 
 
-async def run_backup_event_consumer(pool: asyncpg.Pool, spool: Path = _EVENT_DIR) -> None:
+async def run_backup_event_consumer(
+    pool: asyncpg.Pool, spool: Path = _EVENT_DIR
+) -> None:
     while True:
         try:
             async with asyncio.timeout(_WRITE_TIMEOUT_SECONDS):

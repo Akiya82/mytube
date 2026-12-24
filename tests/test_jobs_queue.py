@@ -737,8 +737,12 @@ async def test_the_fourth_attempt_is_a_named_failure_rather_than_a_fifth_requeue
             await queries.requeue_job(db_conn, job_id)
         else:
             await queries.fail_job_exhausted(
-                db_conn, job_id, reason_key="failed.reason.crashed_converter",
-                worker_name="ml-server", attempt=attempt, stale_after_seconds=60,
+                db_conn,
+                job_id,
+                reason_key="failed.reason.crashed_converter",
+                worker_name="ml-server",
+                attempt=attempt,
+                stale_after_seconds=60,
             )
 
     final = await db_conn.fetchrow(
@@ -854,9 +858,13 @@ async def test_three_stale_sweeps_leave_a_transcode_job_s_title_failed_with_a_wo
         if attempt < queries.JOB_MAX_ATTEMPTS:
             assert job_row["status"] == "queued"
             assert job_row["attempts"] == attempt
-            assert await db_conn.fetchval(
-                "SELECT count(*) FROM error_incidents WHERE edition_id = $1", title[1]
-            ) == 0
+            assert (
+                await db_conn.fetchval(
+                    "SELECT count(*) FROM error_incidents WHERE edition_id = $1",
+                    title[1],
+                )
+                == 0
+            )
         else:
             assert job_row["status"] == "failed"
 
@@ -877,7 +885,9 @@ async def test_three_stale_sweeps_leave_a_transcode_job_s_title_failed_with_a_wo
     assert last_job is not None
     from orchestrator.db import error_journal
 
-    incidents = await db_conn.fetch("SELECT * FROM error_incidents WHERE edition_id = $1", title[1])
+    incidents = await db_conn.fetch(
+        "SELECT * FROM error_incidents WHERE edition_id = $1", title[1]
+    )
     assert len(incidents) == 1
     report = error_journal.read_report(incidents[0])
     assert report.attempt == queries.JOB_MAX_ATTEMPTS
@@ -909,21 +919,33 @@ async def test_three_stale_sweeps_leave_a_playlist_build_carrying_a_failure(db_c
         "SELECT build_failure_reason FROM playlists WHERE id = $1", playlist_id
     )
     assert playlist_row["build_failure_reason"] == "playlist.refused.assembly"
-    assert await db_conn.fetchval(
-        "SELECT count(*) FROM error_incidents WHERE playlist_id = $1", playlist_id
-    ) == 1
+    assert (
+        await db_conn.fetchval(
+            "SELECT count(*) FROM error_incidents WHERE playlist_id = $1", playlist_id
+        )
+        == 1
+    )
 
 
-async def test_exhaustion_rechecks_current_lease_and_journals_atomically(db_conn, monkeypatch):
+async def test_exhaustion_rechecks_current_lease_and_journals_atomically(
+    db_conn, monkeypatch
+):
     from orchestrator.db import error_journal
 
     title_id, edition_id = await _title_and_edition(db_conn, "atomic-exhaustion")
-    await db_conn.execute("UPDATE editions SET status = 'preparing' WHERE id = $1", edition_id)
+    await db_conn.execute(
+        "UPDATE editions SET status = 'preparing' WHERE id = $1", edition_id
+    )
     job_id = await queries.enqueue_job(
-        db_conn, kind="transcode", title_id=title_id, edition_id=edition_id,
+        db_conn,
+        kind="transcode",
+        title_id=title_id,
+        edition_id=edition_id,
     )
     await queries.claim_job(db_conn, kind="transcode", worker_name="ml-server")
-    await db_conn.execute("UPDATE jobs SET attempts = $2 WHERE id = $1", job_id, queries.JOB_MAX_ATTEMPTS)
+    await db_conn.execute(
+        "UPDATE jobs SET attempts = $2 WHERE id = $1", job_id, queries.JOB_MAX_ATTEMPTS
+    )
     options = {
         "worker_name": "ml-server",
         "attempt": queries.JOB_MAX_ATTEMPTS,
@@ -933,10 +955,13 @@ async def test_exhaustion_rechecks_current_lease_and_journals_atomically(db_conn
 
     assert not await queries.fail_job_exhausted(db_conn, job_id, **options)
     await db_conn.execute(
-        "UPDATE jobs SET heartbeat_at = now() - interval '1 hour' WHERE id = $1", job_id,
+        "UPDATE jobs SET heartbeat_at = now() - interval '1 hour' WHERE id = $1",
+        job_id,
     )
     assert not await queries.fail_job_exhausted(
-        db_conn, job_id, **{**options, "attempt": queries.JOB_MAX_ATTEMPTS - 1},
+        db_conn,
+        job_id,
+        **{**options, "attempt": queries.JOB_MAX_ATTEMPTS - 1},
     )
 
     async def fail_journal(*args, **kwargs):
@@ -946,8 +971,14 @@ async def test_exhaustion_rechecks_current_lease_and_journals_atomically(db_conn
         override.setattr(error_journal, "record_terminal", fail_journal)
         with pytest.raises(RuntimeError, match="journal is unavailable"):
             await queries.fail_job_exhausted(db_conn, job_id, **options)
-    assert await db_conn.fetchval("SELECT status FROM jobs WHERE id = $1", job_id) == "running"
-    assert await db_conn.fetchval("SELECT status FROM editions WHERE id = $1", edition_id) == "preparing"
+    assert (
+        await db_conn.fetchval("SELECT status FROM jobs WHERE id = $1", job_id)
+        == "running"
+    )
+    assert (
+        await db_conn.fetchval("SELECT status FROM editions WHERE id = $1", edition_id)
+        == "preparing"
+    )
     assert await queries.fail_job_exhausted(db_conn, job_id, **options)
     assert not await queries.fail_job_exhausted(db_conn, job_id, **options)
 

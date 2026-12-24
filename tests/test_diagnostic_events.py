@@ -17,7 +17,9 @@ def importer(db_conn):
     source_id = uuid4()
     start = datetime.now(timezone.utc)
 
-    async def report(*, recovered=False, event_id, elapsed, operation=LogImportOperation.PARSE):
+    async def report(
+        *, recovered=False, event_id, elapsed, operation=LogImportOperation.PARSE
+    ):
         record = (
             diagnostic_events.record_log_import_recovery
             if recovered
@@ -34,7 +36,9 @@ def importer(db_conn):
     return report
 
 
-async def test_import_contract_keeps_scope_repeats_recovery_and_redelivery(importer, db_conn):
+async def test_import_contract_keeps_scope_repeats_recovery_and_redelivery(
+    importer, db_conn
+):
     first_event = uuid4()
     incident_id = await importer(event_id=first_event, elapsed=0)
     assert incident_id
@@ -42,10 +46,18 @@ async def test_import_contract_keeps_scope_repeats_recovery_and_redelivery(impor
     await error_journal.mark_read(db_conn, incident_id)
 
     assert await importer(event_id=uuid4(), elapsed=2) == incident_id
-    assert await importer(
-        recovered=True, event_id=uuid4(), elapsed=3, operation=LogImportOperation.READ
-    ) == 0
-    repeated, = (row for row in await error_journal.recent(db_conn) if row["id"] == incident_id)
+    assert (
+        await importer(
+            recovered=True,
+            event_id=uuid4(),
+            elapsed=3,
+            operation=LogImportOperation.READ,
+        )
+        == 0
+    )
+    (repeated,) = (
+        row for row in await error_journal.recent(db_conn) if row["id"] == incident_id
+    )
     assert repeated["repeat_count"] == 2
     assert repeated["last_at"] - repeated["first_at"] == timedelta(seconds=2)
     assert repeated["read_at"] is not None
@@ -61,7 +73,9 @@ async def test_import_contract_keeps_scope_repeats_recovery_and_redelivery(impor
     new_id = await importer(event_id=uuid4(), elapsed=5)
     assert new_id and new_id != incident_id
     new, closed = (
-        row for row in await error_journal.recent(db_conn) if row["id"] in {incident_id, new_id}
+        row
+        for row in await error_journal.recent(db_conn)
+        if row["id"] in {incident_id, new_id}
     )
     assert new["read_at"] is None
     assert new["repeat_count"] == 1
@@ -80,12 +94,16 @@ async def test_import_adapter_rejects_a_log_path_as_source(db_conn):
         )
 
 
-async def test_background_queue_is_bounded_and_propagates_drain_cancellation(monkeypatch):
+async def test_background_queue_is_bounded_and_propagates_drain_cancellation(
+    monkeypatch,
+):
     pending = deque(maxlen=2)
     monkeypatch.setattr(diagnostic_events, "_pending", pending)
     resources = [uuid4() for _ in range(3)]
     for resource in resources:
-        diagnostic_events.observe(Operation.DELETE_TITLE, resource=resource, succeeded=False)
+        diagnostic_events.observe(
+            Operation.DELETE_TITLE, resource=resource, succeeded=False
+        )
     assert [outcome.resource for outcome in pending] == [str(r) for r in resources[1:]]
     previous_pending = tuple(pending)
 

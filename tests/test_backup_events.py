@@ -16,7 +16,6 @@ import pytest
 from orchestrator import backup_events, main
 from orchestrator.db import error_journal
 
-
 _BACKUP_SCRIPT = Path(__file__).resolve().parents[1] / "backup" / "backup.sh"
 
 
@@ -50,17 +49,32 @@ touch /fixture/fail-next
 def _run_producer(fixture, *args, fail=False):
     return subprocess.run(
         [
-            "docker", "run", "--rm", "--network", "none",
-            "--mount", f"type=bind,source={fixture},target=/fixture",
-            "--mount", f"type=bind,source={_BACKUP_SCRIPT},target=/backup.sh,readonly",
-            "-e", "MYTUBE_DATABASE_URL=postgresql://test:test@db/test",
-            "-e", "MYTUBE_BACKUP_DIR=/fixture/dumps",
-            "-e", "MYTUBE_BACKUP_EVENTS_DIR=/fixture/events",
-            "-e", "MYTUBE_BACKUP_EVENTS_GID=10001",
-            "-e", f"FAIL_DUMP={int(fail)}",
-            "--entrypoint", "sh", "postgres:16-alpine",
-            "-c", 'export PATH="/fixture/bin:$PATH"; exec bash /backup.sh "$@"',
-            "backup", *args,
+            "docker",
+            "run",
+            "--rm",
+            "--network",
+            "none",
+            "--mount",
+            f"type=bind,source={fixture},target=/fixture",
+            "--mount",
+            f"type=bind,source={_BACKUP_SCRIPT},target=/backup.sh,readonly",
+            "-e",
+            "MYTUBE_DATABASE_URL=postgresql://test:test@db/test",
+            "-e",
+            "MYTUBE_BACKUP_DIR=/fixture/dumps",
+            "-e",
+            "MYTUBE_BACKUP_EVENTS_DIR=/fixture/events",
+            "-e",
+            "MYTUBE_BACKUP_EVENTS_GID=10001",
+            "-e",
+            f"FAIL_DUMP={int(fail)}",
+            "--entrypoint",
+            "sh",
+            "postgres:16-alpine",
+            "-c",
+            'export PATH="/fixture/bin:$PATH"; exec bash /backup.sh "$@"',
+            "backup",
+            *args,
         ],
         capture_output=True,
         text=True,
@@ -114,10 +128,20 @@ def test_producer_one_shot_keeps_outcomes_until_consumer_starts(backup_fixture):
     # files. It has access to the named spool alone, away from the dumps.
     acknowledged = subprocess.run(
         [
-            "docker", "run", "--rm", "--network", "none",
-            "--mount", f"type=bind,source={backup_fixture / 'events'},target=/events",
-            "--user", "10001:10001", "--entrypoint", "sh", "postgres:16-alpine",
-            "-c", 'flock -s /events/.producer.lock -c "cat /events/*.json >/dev/null && rm /events/*.json"',
+            "docker",
+            "run",
+            "--rm",
+            "--network",
+            "none",
+            "--mount",
+            f"type=bind,source={backup_fixture / 'events'},target=/events",
+            "--user",
+            "10001:10001",
+            "--entrypoint",
+            "sh",
+            "postgres:16-alpine",
+            "-c",
+            'flock -s /events/.producer.lock -c "cat /events/*.json >/dev/null && rm /events/*.json"',
         ],
         capture_output=True,
         text=True,
@@ -133,12 +157,15 @@ def test_producer_reports_both_outcomes_in_scheduled_loop(backup_fixture):
     assert result.returncode == 23, result.stderr
     assert "run failed, will retry after the usual interval" in result.stderr
     assert [event["outcome"] for event in _read_events(backup_fixture)] == [
-        "succeeded", "failed"
+        "succeeded",
+        "failed",
     ]
 
 
 @pytest.mark.integration
-def test_producer_preserves_backlog_and_backup_status_when_spool_is_full(backup_fixture):
+def test_producer_preserves_backlog_and_backup_status_when_spool_is_full(
+    backup_fixture,
+):
     spool = backup_fixture / "events"
     for index in range(256):
         (spool / f"old-{index}.json").write_text("pending")
@@ -154,11 +181,15 @@ async def backup_pool(app_pool):
     yield app_pool
     async with app_pool.acquire() as conn:
         await conn.execute("DELETE FROM error_incidents WHERE producer = 'backup'")
-        await conn.execute("DELETE FROM error_producer_events WHERE producer = 'backup'")
+        await conn.execute(
+            "DELETE FROM error_producer_events WHERE producer = 'backup'"
+        )
 
 
 async def _backup_incidents(conn):
-    return [row for row in await error_journal.recent(conn) if row["producer"] == "backup"]
+    return [
+        row for row in await error_journal.recent(conn) if row["producer"] == "backup"
+    ]
 
 
 @pytest.mark.integration
@@ -203,9 +234,12 @@ async def test_consumer_replays_committed_outcomes_and_keeps_recurrence(
         report_text = error_journal.read_report(new).render()
         assert "Backup failed." in report_text
         assert "diagnostic-secret-canary" not in report_text
-        assert await conn.fetchval(
-            "SELECT count(*) FROM error_producer_events WHERE producer = 'backup'"
-        ) == 4
+        assert (
+            await conn.fetchval(
+                "SELECT count(*) FROM error_producer_events WHERE producer = 'backup'"
+            )
+            == 4
+        )
     assert list(spool.glob("*.json")) == []
 
 
@@ -230,9 +264,12 @@ async def test_consumer_leaves_spool_intact_on_failed_transaction(
     assert len(list(spool.glob("*.json"))) == 1
     async with backup_pool.acquire() as conn:
         assert await _backup_incidents(conn) == []
-        assert await conn.fetchval(
-            "SELECT count(*) FROM error_producer_events WHERE producer = 'backup'"
-        ) == 0
+        assert (
+            await conn.fetchval(
+                "SELECT count(*) FROM error_producer_events WHERE producer = 'backup'"
+            )
+            == 0
+        )
     await backup_events.consume_backup_events(backup_pool, spool)
     assert list(spool.glob("*.json")) == []
 
@@ -241,14 +278,18 @@ def _write_event(spool, seconds, succeeded=True):
     identifier = str(uuid4())
     occurred_at = f"{seconds}.000000"
     path = spool / f"{occurred_at}-{identifier}.json"
-    path.write_text(json.dumps({
-        "version": 1,
-        "id": identifier,
-        "operation": "database_dump",
-        "outcome": "succeeded" if succeeded else "failed",
-        "reason": "completed" if succeeded else "backup_failed",
-        "occurred_at": occurred_at,
-    }))
+    path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "id": identifier,
+                "operation": "database_dump",
+                "outcome": "succeeded" if succeeded else "failed",
+                "reason": "completed" if succeeded else "backup_failed",
+                "occurred_at": occurred_at,
+            }
+        )
+    )
     return path
 
 

@@ -229,7 +229,8 @@ class WorkerFailureContextBody(BaseModel):
         try:
             argv_bytes = sum(len(arg.encode("utf-8")) + 1 for arg in self.argv)
             edge_bytes = max(
-                len(self.stderr_head.encode("utf-8")), len(self.stderr_tail.encode("utf-8"))
+                len(self.stderr_head.encode("utf-8")),
+                len(self.stderr_tail.encode("utf-8")),
             )
         except UnicodeEncodeError:
             raise ValueError("FFmpeg context must contain valid Unicode") from None
@@ -250,8 +251,12 @@ class WorkerFailureContextBody(BaseModel):
             head = identity.sub("[redacted]", head)
             tail = identity.sub("[redacted]", tail)
         return FfmpegFailureContext(
-            self.stage, argv, head, tail,
-            self.stderr_omitted, self.argv_omitted,
+            self.stage,
+            argv,
+            head,
+            tail,
+            self.stderr_omitted,
+            self.argv_omitted,
         )
 
 
@@ -639,11 +644,15 @@ async def failed_route(job_id: uuid.UUID, request: Request, body: FailedBody):
                         job_id,
                         attempt=body.attempt,
                         reason_key=body.reason_key,
-                        stage=ErrorStage.CONVERSION if capture is not None else ErrorStage.WORKER,
+                        stage=ErrorStage.CONVERSION
+                        if capture is not None
+                        else ErrorStage.WORKER,
                         edition_id=job_row["edition_id"],
                         source_basename=job_row["source_path"],
                         destination_basename="output.mp4",
-                        converter_alias=get_settings().converter_report_aliases.get(lease_owner),
+                        converter_alias=get_settings().converter_report_aliases.get(
+                            lease_owner
+                        ),
                         ffmpeg=capture,
                     )
                     await queries.record_worker_seen(

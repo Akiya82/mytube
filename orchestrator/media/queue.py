@@ -704,7 +704,9 @@ async def process_add(pool: asyncpg.Pool, job: AddJob) -> None:
         await _cleanup_orphans(job.object_key, poster_key)
 
         reason_key = _reason_key_for(exc)
-        capture = exc.context if isinstance(exc, (FfmpegFailed, remux.RemuxError)) else None
+        capture = (
+            exc.context if isinstance(exc, (FfmpegFailed, remux.RemuxError)) else None
+        )
 
         async def _mark_failed(conn) -> None:
             await queries.mark_edition_failed(conn, job.edition_id, reason_key)

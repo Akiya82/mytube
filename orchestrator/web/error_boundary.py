@@ -14,10 +14,18 @@ from orchestrator.db import error_journal
 from orchestrator.error_reports import ErrorStage, ReportScreen, build_report
 from orchestrator.web.templates import render, resolve_lang, translator
 
-
-_INTERFACE_PATHS = frozenset({
-    "/", "/login", "/setup", "/logout", "/add", "/library", "/playlists", "/error-journal",
-})
+_INTERFACE_PATHS = frozenset(
+    {
+        "/",
+        "/login",
+        "/setup",
+        "/logout",
+        "/add",
+        "/library",
+        "/playlists",
+        "/error-journal",
+    }
+)
 _INTERFACE_PREFIXES = ("/add/", "/add-folder/", "/library/", "/playlists/", "/check/")
 _HEADERS = {"Cache-Control": "no-store"}
 logger = logging.getLogger(__name__)
@@ -28,7 +36,8 @@ def _is_interface_request(request: Request) -> bool:
     if path not in _INTERFACE_PATHS and not path.startswith(_INTERFACE_PREFIXES):
         return False
     if (
-        path.endswith("/row") and path.startswith(("/library/", "/playlists/"))
+        path.endswith("/row")
+        and path.startswith(("/library/", "/playlists/"))
         or request.headers.get("x-mytube-retry") == "fragment"
     ):
         return False
@@ -47,7 +56,8 @@ def _static_error(request: Request, error_id: str) -> HTMLResponse:
     return HTMLResponse(
         f'<!doctype html><html lang="{lang}"><meta charset="utf-8">'
         f"<title>{label}</title><main><p>{label}</p></main></html>",
-        status_code=500, headers=_HEADERS,
+        status_code=500,
+        headers=_HEADERS,
     )
 
 
@@ -66,21 +76,28 @@ async def interface_error_boundary(request: Request, call_next):
 
     try:
         report = build_report(
-            reason_key="diagnostic.interface", stage=ErrorStage.INTERFACE,
+            reason_key="diagnostic.interface",
+            stage=ErrorStage.INTERFACE,
             occurred_at=datetime.now(timezone.utc),
         )
         async with asyncio.timeout(ACQUIRE_TIMEOUT_SECONDS):
             async with request.app.state.db_pool.acquire() as conn:
-                await error_journal.record_terminal(conn, event_id=error_id, report=report)
+                await error_journal.record_terminal(
+                    conn, event_id=error_id, report=report
+                )
         lang = resolve_lang(request)
         response = render(
-            request, "interface_error.html", status_code=500, error_id=str(error_id),
+            request,
+            "interface_error.html",
+            status_code=500,
+            error_id=str(error_id),
             error_report_view={
                 "incident_id": str(error_id),
                 "body": report.render(lang),
                 "copy": report.render(lang, screen=ReportScreen.ERROR_PAGE),
             },
-            minimal_header=True, current_url="/library",
+            minimal_header=True,
+            current_url="/library",
         )
     except Exception:
         logger.warning("Could not present interface error %s", error_id)

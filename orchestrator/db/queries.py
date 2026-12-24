@@ -20,6 +20,7 @@ from orchestrator.error_reports import ErrorStage, build_report
 
 if TYPE_CHECKING:
     import uuid
+
     from mytube_media.runner import FfmpegFailureContext
 
 
@@ -3913,16 +3914,21 @@ _RETRYABLE_EPISODES = """
 
 
 def _episode_retry_target(row) -> EpisodeRetryTarget:
-    return EpisodeRetryTarget(row["episode_id"], row["edition_id"], row["job_id"], row["attempt"])
+    return EpisodeRetryTarget(
+        row["episode_id"], row["edition_id"], row["job_id"], row["attempt"]
+    )
 
 
 async def episode_retry_candidates(
-    conn: asyncpg.Connection, title_ids: list[UUID],
+    conn: asyncpg.Connection,
+    title_ids: list[UUID],
 ) -> dict[UUID, list[EpisodeRetryCandidate]]:
     """Read eligible failed default editions for the Library and selection form."""
     if not title_ids:
         return {}
-    rows = await conn.fetch(_RETRYABLE_EPISODES + " ORDER BY s.number, number, ep.id", title_ids)
+    rows = await conn.fetch(
+        _RETRYABLE_EPISODES + " ORDER BY s.number, number, ep.id", title_ids
+    )
     candidates: dict[UUID, list[EpisodeRetryCandidate]] = {}
     for row in rows:
         candidates.setdefault(row["title_id"], []).append(
@@ -3931,7 +3937,9 @@ async def episode_retry_candidates(
     return candidates
 
 
-async def retry_episode_numbers(conn: asyncpg.Connection, title_id: UUID, episode_ids: list[UUID]) -> list[int]:
+async def retry_episode_numbers(
+    conn: asyncpg.Connection, title_id: UUID, episode_ids: list[UUID]
+) -> list[int]:
     if not episode_ids:
         return []
     rows = await conn.fetch(
@@ -3942,7 +3950,8 @@ async def retry_episode_numbers(conn: asyncpg.Connection, title_id: UUID, episod
         WHERE s.title_id = $1 AND ep.id = ANY($2::uuid[])
         ORDER BY s.number, number
         """,
-        title_id, episode_ids,
+        title_id,
+        episode_ids,
     )
     return [row["number"] for row in rows]
 
@@ -3964,13 +3973,15 @@ async def retry_failed_episodes(
             # order, so do not wait on them while holding the title lock.
             if not await conn.fetchval(
                 "SELECT id FROM titles WHERE id = $1 AND status NOT IN ('pending_delete', 'deleted') "
-                "FOR UPDATE NOWAIT", title_id,
+                "FOR UPDATE NOWAIT",
+                title_id,
             ):
                 raise EpisodeRetryStale
             rows = await conn.fetch(
                 _RETRYABLE_EPISODES + " AND ep.id = ANY($2::uuid[]) "
                 "ORDER BY ep.id FOR UPDATE OF ep, e NOWAIT",
-                [title_id], list(selected),
+                [title_id],
+                list(selected),
             )
             if {_episode_retry_target(row) for row in rows} != set(targets):
                 raise EpisodeRetryStale
@@ -3979,12 +3990,16 @@ async def retry_failed_episodes(
                 target = _episode_retry_target(row)
                 job = await last_job_for_edition(conn, target.edition_id)
                 if (
-                    job is None or job["status"] != "failed" or job["id"] != target.job_id
+                    job is None
+                    or job["status"] != "failed"
+                    or job["id"] != target.job_id
                     or job["attempts"] != target.attempt
                     or not await requeue_edition(conn, target.edition_id)
                 ):
                     raise EpisodeRetryStale
-                await enqueue_job_retry(conn, job, title_id=title_id, edition_id=target.edition_id)
+                await enqueue_job_retry(
+                    conn, job, title_id=title_id, edition_id=target.edition_id
+                )
     except asyncpg.LockNotAvailableError as exc:
         raise EpisodeRetryStale from exc
 
@@ -4269,7 +4284,12 @@ async def fail_job_exhausted(
               AND heartbeat_at < now() - make_interval(secs => $6)
             RETURNING title_id, edition_id, playlist_id
             """,
-            job_id, reason_key, worker_name, attempt, JOB_MAX_ATTEMPTS, stale_after_seconds,
+            job_id,
+            reason_key,
+            worker_name,
+            attempt,
+            JOB_MAX_ATTEMPTS,
+            stale_after_seconds,
         )
         if job is None:
             return False

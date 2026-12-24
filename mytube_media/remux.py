@@ -59,7 +59,11 @@ class RemuxError(Exception):
     """FFmpeg failed. Raw tool output is available to the report sanitizer."""
 
     def __init__(
-        self, message: str, *, stderr_tail: str = "", context: FfmpegFailureContext | None = None
+        self,
+        message: str,
+        *,
+        stderr_tail: str = "",
+        context: FfmpegFailureContext | None = None,
     ):
         self.stderr_tail = stderr_tail
         self.context = context
@@ -280,7 +284,9 @@ def run_ffmpeg(
     """Run FFmpeg with bounded stderr capture and discard unused stdout."""
     stderr = FfmpegStderrCapture()
     timed_out = False
-    with subprocess.Popen(argv, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE) as process:
+    with subprocess.Popen(
+        argv, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE
+    ) as process:
         assert process.stderr is not None
         pipe = process.stderr
 
@@ -302,9 +308,12 @@ def run_ffmpeg(
 
     if timed_out or process.returncode != 0:
         message = (
-            f"ffmpeg timed out after {timeout}s" if timed_out
+            f"ffmpeg timed out after {timeout}s"
+            if timed_out
             else f"ffmpeg exited {process.returncode}"
         )
         raise RemuxError(
-            message, stderr_tail=stderr.last_lines(10), context=stderr.context(argv, stage)
+            message,
+            stderr_tail=stderr.last_lines(10),
+            context=stderr.context(argv, stage),
         )

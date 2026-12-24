@@ -154,7 +154,11 @@ def queries_stub(monkeypatch):
         return stub.failures
 
     async def _retry_candidates(conn, title_ids):
-        return {title_id: stub.retry_candidates[title_id] for title_id in title_ids if title_id in stub.retry_candidates}
+        return {
+            title_id: stub.retry_candidates[title_id]
+            for title_id in title_ids
+            if title_id in stub.retry_candidates
+        }
 
     async def _editions_for_library(conn, episode_ids):
         stub.editions_for_library_calls += 1
@@ -1217,7 +1221,9 @@ async def test_no_stereo_badge_for_a_flat_layout(client, queries_stub):
     assert "chip--3d" not in resp.text
 
 
-async def test_failed_row_has_reason_report_and_no_media_link_or_thumbnail(client, queries_stub):
+async def test_failed_row_has_reason_report_and_no_media_link_or_thumbnail(
+    client, queries_stub
+):
     queries_stub.rows = [
         _row(title_status="failed", failure_reason="failed.reason.upload")
     ]
@@ -1233,11 +1239,14 @@ async def test_failed_row_has_reason_report_and_no_media_link_or_thumbnail(clien
     assert "Dismiss" in resp.text
 
 
-async def test_failed_reports_batch_default_editions_and_keep_episode_identity(client, queries_stub):
+async def test_failed_reports_batch_default_editions_and_keep_episode_identity(
+    client, queries_stub
+):
     film = _row(title_status="failed", failure_reason="failed.reason.upload")
     series = _row(episode_count=2, failed_count=1)
     failed = _episode(
-        title_id=series["title_id"], edition_status="failed",
+        title_id=series["title_id"],
+        edition_status="failed",
         edition_failure_reason="failed.reason.upload",
     )
     ready = _episode(title_id=series["title_id"], number=2)
@@ -1245,13 +1254,17 @@ async def test_failed_reports_batch_default_editions_and_keep_episode_identity(c
     queries_stub.row_by_id[series["title_id"]] = series
     queries_stub.episodes_by_title[series["title_id"]] = [failed, ready]
     report = build_report(
-        reason_key="failed.reason.upload", stage=ErrorStage.REMUX,
-        occurred_at=datetime(2026, 12, 24, tzinfo=timezone.utc), attempt=2,
+        reason_key="failed.reason.upload",
+        stage=ErrorStage.REMUX,
+        occurred_at=datetime(2026, 12, 24, tzinfo=timezone.utc),
+        attempt=2,
     )
     report = replace(report, stderr_head="input A & B")
     incident_id = uuid.uuid4()
-    queries_stub.failures[("edition", failed["edition_id"])] = error_journal.LibraryFailure(
-        incident_id, uuid.uuid4(), 2, report.occurred_at, report
+    queries_stub.failures[("edition", failed["edition_id"])] = (
+        error_journal.LibraryFailure(
+            incident_id, uuid.uuid4(), 2, report.occurred_at, report
+        )
     )
 
     async with client:
@@ -1259,19 +1272,29 @@ async def test_failed_reports_batch_default_editions_and_keep_episode_identity(c
         fragment = await client.get(f"/library/{series['title_id']}/row")
 
     assert queries_stub.failure_batches == [
-        ((film["edition_id"], failed["edition_id"]), ()), ((failed["edition_id"],), ())
+        ((film["edition_id"], failed["edition_id"]), ()),
+        ((failed["edition_id"],), ()),
     ]
     for response in (page, fragment):
         assert response.status_code == 200
-        assert f'data-error-scope="episode-{failed["episode_id"]}" data-error-incident="{incident_id}"' in response.text
+        assert (
+            f'data-error-scope="episode-{failed["episode_id"]}" data-error-incident="{incident_id}"'
+            in response.text
+        )
         assert f'data-error-scope="episode-{ready["episode_id"]}"' not in response.text
         assert "input A &amp; B" in response.text
         assert report.render("en") in html.unescape(response.text)
-        assert report.render("en", screen=ReportScreen.LIBRARY) in html.unescape(response.text)
+        assert report.render("en", screen=ReportScreen.LIBRARY) in html.unescape(
+            response.text
+        )
 
 
-async def test_library_report_lookup_ignores_older_attempt_and_survives_job_cleanup(db_conn):
-    playlist_id = await queries.create_playlist(db_conn, "Lookup fixture", f"fixture-{uuid.uuid4()}")
+async def test_library_report_lookup_ignores_older_attempt_and_survives_job_cleanup(
+    db_conn,
+):
+    playlist_id = await queries.create_playlist(
+        db_conn, "Lookup fixture", f"fixture-{uuid.uuid4()}"
+    )
     old_id = uuid.uuid4()
     new_id = uuid.uuid4()
     occurred = datetime(2026, 12, 24, tzinfo=timezone.utc)
@@ -1281,19 +1304,30 @@ async def test_library_report_lookup_ignores_older_attempt_and_survives_job_clea
         VALUES ($1, 'playlist', $3, 'failed', 1, $4::timestamptz, $4),
                ($2, 'playlist', $3, 'failed', 2, $4, $4 + interval '1 second')
         """,
-        old_id, new_id, playlist_id, occurred,
+        old_id,
+        new_id,
+        playlist_id,
+        occurred,
     )
     report = build_report(
-        reason_key="playlist.refused.assembly", stage=ErrorStage.PLAYLIST,
-        occurred_at=occurred, attempt=1,
+        reason_key="playlist.refused.assembly",
+        stage=ErrorStage.PLAYLIST,
+        occurred_at=occurred,
+        attempt=1,
     )
     incident_id = await error_journal.record_terminal(
-        db_conn, event_id=f"job:{old_id}:1", playlist_id=playlist_id, report=report,
+        db_conn,
+        event_id=f"job:{old_id}:1",
+        playlist_id=playlist_id,
+        report=report,
     )
 
     row = {
-        "playlist_id": playlist_id, "status": "active", "refused": True,
-        "refused_reason_key": "playlist.refused.storage_full", "job_stage": None,
+        "playlist_id": playlist_id,
+        "status": "active",
+        "refused": True,
+        "refused_reason_key": "playlist.refused.storage_full",
+        "job_stage": None,
     }
     await routes_titles.attach_library_reports(db_conn, [], [row], "en")
     legacy_report = row["error_report"]
@@ -1301,15 +1335,25 @@ async def test_library_report_lookup_ignores_older_attempt_and_survives_job_clea
     assert "Attempt · 2" in legacy_report["body"]
     assert "Attempt · 1" not in legacy_report["body"]
 
-    current_report = replace(report, attempt=2, occurred_at=occurred + timedelta(seconds=1))
+    current_report = replace(
+        report, attempt=2, occurred_at=occurred + timedelta(seconds=1)
+    )
     current_incident = await error_journal.record_terminal(
-        db_conn, event_id=f"job:{new_id}:2", playlist_id=playlist_id, report=current_report,
+        db_conn,
+        event_id=f"job:{new_id}:2",
+        playlist_id=playlist_id,
+        report=current_report,
     )
     await db_conn.execute("DELETE FROM jobs WHERE id IN ($1, $2)", old_id, new_id)
     await routes_titles.attach_library_reports(db_conn, [], [row], "en")
     assert row["error_report"]["incident_id"] == str(current_incident)
     assert row["error_report"]["body"] == current_report.render()
-    assert await db_conn.fetchval("SELECT id FROM error_incidents WHERE id=$1", incident_id) == incident_id
+    assert (
+        await db_conn.fetchval(
+            "SELECT id FROM error_incidents WHERE id=$1", incident_id
+        )
+        == incident_id
+    )
 
 
 async def test_dismiss_deletes_objects_before_rows_and_frees_slug(
@@ -3343,11 +3387,15 @@ async def _failed_retry_series(conn, *, failed=(1, 2)):
         edition_id = episode["default_edition_id"]
         await queries.mark_edition_failed(conn, edition_id, "failed.reason.upload")
         job_id = await queries.enqueue_job(
-            conn, kind="remux", title_id=title_id, edition_id=edition_id,
+            conn,
+            kind="remux",
+            title_id=title_id,
+            edition_id=edition_id,
             source_path=f"episode-{number}.mkv",
         )
         await conn.execute(
-            "UPDATE jobs SET status='failed', attempts=1, finished_at=now() WHERE id=$1", job_id,
+            "UPDATE jobs SET status='failed', attempts=1, finished_at=now() WHERE id=$1",
+            job_id,
         )
     await queries.sync_title_status(conn, title_id)
     return title_id
@@ -3362,12 +3410,15 @@ def retry_client(db_conn, _web_env, signed_in, monkeypatch):
 
     monkeypatch.setattr(app.state, "db_pool", Pool(), raising=False)
     return httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app), base_url="http://testserver", cookies=SESSION_COOKIE
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+        cookies=SESSION_COOKIE,
     )
 
 
 async def test_series_retry_refuses_foreign_stale_and_duplicate_choices_without_partial_enqueue(
-    retry_client, db_conn,
+    retry_client,
+    db_conn,
 ):
     title_id = await _failed_retry_series(db_conn)
     foreign_id = await _failed_retry_series(db_conn, failed=(1,))
@@ -3384,84 +3435,128 @@ async def test_series_retry_refuses_foreign_stale_and_duplicate_choices_without_
         assert "Retry failed episodes" in fallback_page.text
         assert 'aria-haspopup="dialog"' in row.text
         assert first.choice in row.text and second.choice in row.text
-        assert 'data-retry-submit disabled' in row.text
+        assert "data-retry-submit disabled" in row.text
 
         for incompatible in (foreign, stale, first):
             response = await client.post(
-                path, data={"episode_selection": "true", "episode_choice": [first.choice, incompatible.choice]},
+                path,
+                data={
+                    "episode_selection": "true",
+                    "episode_choice": [first.choice, incompatible.choice],
+                },
                 headers={"X-MyTube-Retry": "fragment"},
             )
             assert response.status_code == 409
-            assert re.search(rf'value="{first.choice}"\s+data-retry-episode="[^"]+" checked', response.text)
-            assert await db_conn.fetchval(
-                "SELECT count(*) FROM jobs WHERE title_id=$1 AND status='queued'", title_id,
-            ) == 0
+            assert re.search(
+                rf'value="{first.choice}"\s+data-retry-episode="[^"]+" checked',
+                response.text,
+            )
+            assert (
+                await db_conn.fetchval(
+                    "SELECT count(*) FROM jobs WHERE title_id=$1 AND status='queued'",
+                    title_id,
+                )
+                == 0
+            )
 
         accepted = await client.post(
-            path, data={"episode_selection": "true", "episode_choice": [second.choice]},
+            path,
+            data={"episode_selection": "true", "episode_choice": [second.choice]},
             headers={"X-MyTube-Retry": "fragment"},
         )
     assert accepted.json() == {"queued": 1, "message": "Episodes queued — 1"}
-    queued, = await db_conn.fetch(
-        "SELECT edition_id, source_path FROM jobs WHERE title_id=$1 AND status='queued'", title_id,
+    (queued,) = await db_conn.fetch(
+        "SELECT edition_id, source_path FROM jobs WHERE title_id=$1 AND status='queued'",
+        title_id,
     )
     assert queued["edition_id"] == second.edition_id
     assert queued["source_path"] == "episode-2.mkv"
 
 
 async def test_series_retry_derives_the_only_failed_default_and_ignores_newer_alternate(
-    retry_client, db_conn,
+    retry_client,
+    db_conn,
 ):
     title_id = await _failed_retry_series(db_conn, failed=(2,))
-    candidate, = (await queries.episode_retry_candidates(db_conn, [title_id]))[title_id]
+    (candidate,) = (await queries.episode_retry_candidates(db_conn, [title_id]))[
+        title_id
+    ]
     target = candidate.target
     alternate = uuid.uuid4()
     await db_conn.execute(
         "INSERT INTO editions (id, episode_id, object_key, status) VALUES ($1, $2, $3, 'failed')",
-        alternate, target.episode_id, f"{alternate}.mp4",
+        alternate,
+        target.episode_id,
+        f"{alternate}.mp4",
     )
-    other_job = await queries.enqueue_job(db_conn, kind="remux", title_id=title_id, edition_id=alternate)
+    other_job = await queries.enqueue_job(
+        db_conn, kind="remux", title_id=title_id, edition_id=alternate
+    )
     await db_conn.execute(
-        "UPDATE jobs SET status='failed', created_at=now()+interval '1 second' WHERE id=$1", other_job,
+        "UPDATE jobs SET status='failed', created_at=now()+interval '1 second' WHERE id=$1",
+        other_job,
     )
     async with retry_client as client:
         row = await client.get(f"/library/{title_id}/row")
-        assert 'data-retry-dialog' not in row.text
+        assert "data-retry-dialog" not in row.text
         assert f'data-error-retry="episode-{target.episode_id}"' in row.text
-        accepted = await client.post(f"/library/{title_id}/retry", follow_redirects=False)
+        accepted = await client.post(
+            f"/library/{title_id}/retry", follow_redirects=False
+        )
     assert accepted.status_code == 302
     assert accepted.headers["location"] == f"/library?retry_title={title_id}&queued=1"
-    assert await db_conn.fetchval(
-        "SELECT edition_id FROM jobs WHERE title_id=$1 AND status='queued'", title_id,
-    ) == target.edition_id
+    assert (
+        await db_conn.fetchval(
+            "SELECT edition_id FROM jobs WHERE title_id=$1 AND status='queued'",
+            title_id,
+        )
+        == target.edition_id
+    )
 
 
-async def test_queued_retry_batch_is_atomic_under_locked_episode_and_concurrent_repeat(raw_conn, migrated_db_url):
+async def test_queued_retry_batch_is_atomic_under_locked_episode_and_concurrent_repeat(
+    raw_conn, migrated_db_url
+):
     title_id = await _failed_retry_series(raw_conn)
     targets = [
-        item.target for item in (await queries.episode_retry_candidates(raw_conn, [title_id]))[title_id]
+        item.target
+        for item in (await queries.episode_retry_candidates(raw_conn, [title_id]))[
+            title_id
+        ]
     ]
     other = await asyncpg.connect(migrated_db_url)
     third = await asyncpg.connect(migrated_db_url)
     try:
         async with other.transaction():
-            await other.execute("SELECT id FROM episodes WHERE id=$1 FOR UPDATE", targets[1].episode_id)
+            await other.execute(
+                "SELECT id FROM episodes WHERE id=$1 FOR UPDATE", targets[1].episode_id
+            )
             with pytest.raises(queries.EpisodeRetryStale):
                 await queries.retry_failed_episodes(raw_conn, title_id, targets)
-            assert await raw_conn.fetchval(
-                "SELECT count(*) FROM jobs WHERE title_id=$1 AND status='queued'", title_id,
-            ) == 0
+            assert (
+                await raw_conn.fetchval(
+                    "SELECT count(*) FROM jobs WHERE title_id=$1 AND status='queued'",
+                    title_id,
+                )
+                == 0
+            )
         results = await asyncio.gather(
             queries.retry_failed_episodes(other, title_id, targets),
             queries.retry_failed_episodes(third, title_id, targets),
             return_exceptions=True,
         )
         assert sum(result == 2 for result in results) == 1
-        assert sum(isinstance(result, queries.EpisodeRetryStale) for result in results) == 1
-        queued = await raw_conn.fetch(
-            "SELECT edition_id FROM jobs WHERE title_id=$1 AND status='queued'", title_id,
+        assert (
+            sum(isinstance(result, queries.EpisodeRetryStale) for result in results)
+            == 1
         )
-        assert sorted(row["edition_id"] for row in queued) == sorted(target.edition_id for target in targets)
+        queued = await raw_conn.fetch(
+            "SELECT edition_id FROM jobs WHERE title_id=$1 AND status='queued'",
+            title_id,
+        )
+        assert sorted(row["edition_id"] for row in queued) == sorted(
+            target.edition_id for target in targets
+        )
     finally:
         await other.close()
         await third.close()

@@ -1354,7 +1354,11 @@ def _render_refused_folder_screen(
     ticked_numbers = Counter(r["number"] for r in resolved_rows if r["ticked"])
     occupied = taken_numbers | (ticked_numbers.keys() - {None})
     first_conflict = next(
-        (r["index"] for r in resolved_rows if r["ticked"] and r["number"] in taken_numbers),
+        (
+            r["index"]
+            for r in resolved_rows
+            if r["ticked"] and r["number"] in taken_numbers
+        ),
         None,
     )
 
@@ -1380,7 +1384,9 @@ def _render_refused_folder_screen(
         )
         row["number_taken"] = not row["already_here"] and row["number"] in taken_numbers
         if row["number_taken"] and resolved["ticked"]:
-            row["suggested_number"] = nearest_free_episode_number(row["number"], occupied)
+            row["suggested_number"] = nearest_free_episode_number(
+                row["number"], occupied
+            )
             row["focus_number"] = resolved["index"] == first_conflict
         row["selected_audio_fallback_index"] = resolved.get(
             "selected_audio_fallback_index"

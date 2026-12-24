@@ -386,8 +386,9 @@ def test_the_client_and_the_service_declare_the_same_protocol_version():
 
 
 async def test_structured_failure_report_is_accepted_by_the_former_protocol_four_shape():
-    from mytube_media.runner import FfmpegFailureContext, FfmpegStage
     from pydantic import BaseModel, Field
+
+    from mytube_media.runner import FfmpegFailureContext, FfmpegStage
 
     # The pre-08-06 API parameters from routes_worker.FailedBody and
     # _WorkerRequest inherited BaseModel's default extra-field handling.
@@ -410,10 +411,17 @@ async def test_structured_failure_report_is_accepted_by_the_former_protocol_four
     client = _client(handler)
     try:
         await client.failed(
-            STUB_JOB_ID, attempt=1, reason_key="failed.reason.unknown", detail="old detail",
+            STUB_JOB_ID,
+            attempt=1,
+            reason_key="failed.reason.unknown",
+            detail="old detail",
             failure_context=FfmpegFailureContext(
-                FfmpegStage.CONVERSION, ("ffmpeg", "clip-\udc80.mkv"),
-                "header", "tail", False, False,
+                FfmpegStage.CONVERSION,
+                ("ffmpeg", "clip-\udc80.mkv"),
+                "header",
+                "tail",
+                False,
+                False,
             ),
         )
     finally:

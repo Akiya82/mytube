@@ -224,9 +224,15 @@ def edge_command(tmp_path):
     upstream = tmp_path / "upstream.conf"
     upstream.write_text("server { listen 8333; root /fixture; }\n")
     mounts = (
-        (edge / "15-delivery-realip.envsh", "/docker-entrypoint.d/15-delivery-realip.envsh"),
+        (
+            edge / "15-delivery-realip.envsh",
+            "/docker-entrypoint.d/15-delivery-realip.envsh",
+        ),
         (TEMPLATE_PATH, "/etc/nginx/templates/default.conf.template"),
-        (edge / "cache-memory.conf.template", "/etc/nginx/templates/snippets/cache.conf.template"),
+        (
+            edge / "cache-memory.conf.template",
+            "/etc/nginx/templates/snippets/cache.conf.template",
+        ),
         (tmp_path, "/fixture"),
         (tmp_path, "/etc/nginx/errors"),
         (upstream, "/etc/nginx/conf.d/test-upstream.conf"),
@@ -298,38 +304,57 @@ def test_official_entrypoint_renders_and_writes_scoped_daily_delivery_logs(
     try:
         request = ["exec", container, "wget", "-q", "-O", "-"]
         for _ in range(25):
-            probe = _docker(*request, "http://127.0.0.1/edge-fixture-missing", check=False)
+            probe = _docker(
+                *request, "http://127.0.0.1/edge-fixture-missing", check=False
+            )
             if probe.returncode == 0:
                 break
             time.sleep(0.1)
         assert probe.returncode == 0, _docker("logs", container, check=False).stderr
         assert probe.stdout == "fixture-stub"
-        assert _docker(*request, "--header", "Host: admin.example",
-                       "http://127.0.0.1/healthz", check=False).returncode != 0
+        assert (
+            _docker(
+                *request,
+                "--header",
+                "Host: admin.example",
+                "http://127.0.0.1/healthz",
+                check=False,
+            ).returncode
+            != 0
+        )
 
         sig, expires = sign_blob_url(_TEST_EDITION, _TEST_SECRET, 3600)
         path = f"/blob/{_TEST_EDITION}.mp4?sig={sig}&exp={expires}"
         for forwarded in forwarded_headers:
             result = _docker(
-                "exec", container, "sh", "-c",
+                "exec",
+                container,
+                "sh",
+                "-c",
                 """{
                     printf 'GET %s HTTP/1.1\r\nHost: 127.0.0.1\r\nRange: bytes=0-8\r\n' "$1"
                     if [ -n "$2" ]; then printf 'X-Forwarded-For: %s\r\n' "$2"; fi
                     printf 'Connection: close\r\n\r\n'
                     sleep 1
                 } | nc -w 5 127.0.0.1 80""",
-                "_", path, forwarded or "",
+                "_",
+                path,
+                forwarded or "",
             )
             header, _, body = result.stdout.partition("\n\n")
             assert header.startswith("HTTP/1.1 206"), (
-                result.stdout, _docker("logs", container, check=False).stderr
+                result.stdout,
+                _docker("logs", container, check=False).stderr,
             )
             assert body == "fixture-b"
 
         for stem, address_column in (("blob_access", 7), ("blob_clients", 1)):
             output = _docker(
-                "exec", container, "sh", "-c",
-                f'for log in /var/log/nginx/delivery/{stem}.*.log; do '
+                "exec",
+                container,
+                "sh",
+                "-c",
+                f"for log in /var/log/nginx/delivery/{stem}.*.log; do "
                 'printf "file:%s\\n" "${log##*/}"; cat "$log"; done',
             ).stdout
             assert sig not in output
@@ -369,7 +394,9 @@ def test_official_entrypoint_renders_and_writes_scoped_daily_delivery_logs(
         ("RECURSIVE", "unexpected"),
     ],
 )
-def test_official_entrypoint_refuses_invalid_delivery_realip(edge_command, field, value):
+def test_official_entrypoint_refuses_invalid_delivery_realip(
+    edge_command, field, value
+):
     env = {"MYTUBE_DELIVERY_REALIP_PEERS": "127.0.0.1/32"}
     env[f"MYTUBE_DELIVERY_REALIP_{field}"] = value
     result = _docker(*edge_command(env), "nginx", "-t", check=False)

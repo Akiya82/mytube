@@ -1454,7 +1454,9 @@ async def test_upload_failure_marks_failed_with_upload_key_and_aborts_multipart(
     assert leftover == []
 
 
-async def test_remux_failure_journals_ffmpeg_context(client, raw_conn, clips, monkeypatch):
+async def test_remux_failure_journals_ffmpeg_context(
+    client, raw_conn, clips, monkeypatch
+):
     from orchestrator.db import error_journal
 
     run_ffmpeg = queue_module.run_ffmpeg_with_progress
@@ -1473,9 +1475,12 @@ async def test_remux_failure_journals_ffmpeg_context(client, raw_conn, clips, mo
     assert response.status_code == 302
 
     async def is_failed():
-        return await raw_conn.fetchval(
-            "SELECT status FROM titles WHERE name = 'Remux Report'"
-        ) == "failed"
+        return (
+            await raw_conn.fetchval(
+                "SELECT status FROM titles WHERE name = 'Remux Report'"
+            )
+            == "failed"
+        )
 
     await _wait_until(is_failed)
 

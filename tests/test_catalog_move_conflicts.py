@@ -5,12 +5,15 @@ from pathlib import Path
 
 import httpx
 import pytest
-
 from conftest import SESSION_COOKIE
+
 from orchestrator.config import get_settings
 from orchestrator.db import queries
 from orchestrator.main import app
-from orchestrator.media.add import nearest_free_episode_number, parse_move_episode_number
+from orchestrator.media.add import (
+    nearest_free_episode_number,
+    parse_move_episode_number,
+)
 from orchestrator.slugs import normalize_slug
 from orchestrator.web import routes_folder
 
@@ -70,7 +73,8 @@ def test_suggestions_obey_boundaries_and_prefer_the_higher_tie():
 
 @pytest.mark.integration
 async def test_standalone_move_preserves_filtered_destination_until_explicit_confirmation(
-    raw_conn, client_factory,
+    raw_conn,
+    client_factory,
 ):
     token = uuid.uuid4().hex[:8]
     target, _, _ = await _title(raw_conn, "Selected destination", f"selected-{token}")
@@ -117,10 +121,15 @@ async def test_standalone_move_preserves_filtered_destination_until_explicit_con
 
 @pytest.mark.integration
 async def test_concurrent_folder_conflict_rolls_back_earlier_writes_and_keeps_choices(
-    raw_conn, client_factory, tmp_path, monkeypatch,
+    raw_conn,
+    client_factory,
+    tmp_path,
+    monkeypatch,
 ):
     token = uuid.uuid4().hex[:8]
-    series = "Catalog Movement x" + token.translate(str.maketrans("0123456789", "abcdefghij"))
+    series = "Catalog Movement x" + token.translate(
+        str.maketrans("0123456789", "abcdefghij")
+    )
     folder = tmp_path / series
     folder.mkdir()
     paths = [folder / f"{series} - {index:02}.mkv" for index in range(1, 4)]
@@ -129,11 +138,15 @@ async def test_concurrent_folder_conflict_rolls_back_earlier_writes_and_keeps_ch
     sources = [str(path.relative_to(tmp_path)) for path in paths]
     monkeypatch.setenv("MYTUBE_SHARE_ROOT", str(tmp_path))
     monkeypatch.setenv("MYTUBE_WORK_DIR", str(tmp_path))
-    probe = json.loads((Path(__file__).parent / "fixtures/probe/compatible.json").read_text())
+    probe = json.loads(
+        (Path(__file__).parent / "fixtures/probe/compatible.json").read_text()
+    )
     monkeypatch.setattr(routes_folder, "probe", lambda path: probe)
 
     old_slug = f"folder-source-{token}"
-    source, edition, key = await _title(raw_conn, "Standalone file", old_slug, source=sources[0])
+    source, edition, key = await _title(
+        raw_conn, "Standalone file", old_slug, source=sources[0]
+    )
     target, _, _ = await _title(raw_conn, series, normalize_slug(series))
     read_taken = queries.taken_episode_numbers
     occupied_between_reads = False
@@ -188,11 +201,17 @@ async def test_concurrent_folder_conflict_rolls_back_earlier_writes_and_keeps_ch
         assert controls.field("slug")["value"] == form["slug"]
         assert await read_taken(raw_conn, target) == {1, 7}
         assert (await queries.resolve_slug(raw_conn, old_slug))["title_id"] == source
-        assert await raw_conn.fetchval(
-            "SELECT count(*) FROM editions WHERE source_path = ANY($1::text[])", sources[1:]
-        ) == 0
+        assert (
+            await raw_conn.fetchval(
+                "SELECT count(*) FROM editions WHERE source_path = ANY($1::text[])",
+                sources[1:],
+            )
+            == 0
+        )
 
-        response = await client.post(f"/add-folder/{series}", data={**form, "episode_number_0": "9"})
+        response = await client.post(
+            f"/add-folder/{series}", data={**form, "episode_number_0": "9"}
+        )
 
     assert response.status_code == 302
     assert await read_taken(raw_conn, target) == {1, 6, 7, 8, 9}

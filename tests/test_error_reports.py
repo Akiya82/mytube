@@ -12,7 +12,6 @@ from orchestrator.error_reports import (
     build_report,
 )
 
-
 _OBSERVED_AT = datetime(2026, 12, 24, 12, tzinfo=timezone.utc)
 
 
@@ -37,9 +36,18 @@ def _report(**kwargs):
 
 def test_report_preserves_confirmed_filenames_and_safe_options():
     raw = _failure(
-        argv=("/usr/local/bin/ffmpeg", "-i", "/private files/Сцена 01.mkv",
-              "-c:v", "h264_nvenc", "-map", "0:v:0?", "-b:v", "1400k",
-              "C:\\private files\\Result.mp4"),
+        argv=(
+            "/usr/local/bin/ffmpeg",
+            "-i",
+            "/private files/Сцена 01.mkv",
+            "-c:v",
+            "h264_nvenc",
+            "-map",
+            "0:v:0?",
+            "-b:v",
+            "1400k",
+            "C:\\private files\\Result.mp4",
+        ),
         stderr_head="Input #0, matroska, from '/private files/Сцена 01.mkv':\n",
         stderr_tail="conversion error",
     )
@@ -62,15 +70,24 @@ def test_report_preserves_confirmed_filenames_and_safe_options():
     assert "2026-12-24T12:00:00+00:00" in text
     assert "conversion error" in text
     assert "private" not in text
-    assert SafeErrorReport.from_payload(json.loads(json.dumps(report.to_payload()))) == report
+    assert (
+        SafeErrorReport.from_payload(json.loads(json.dumps(report.to_payload())))
+        == report
+    )
 
 
 def test_report_filters_paths_authorities_tokens_and_multiline_keys_before_persistence():
     raw = _failure(
         argv=(
-            "ffmpeg", "-i", "https://viewer.dev/in.mp4?token=TOKEN_CANARY",
-            "-headers", "Authorization: Bearer AUTH_ARG_CANARY",
-            "-vf", "subtitles=/share/ARG_PATH_CANARY.ass", "-c:v", "h264_nvenc",
+            "ffmpeg",
+            "-i",
+            "https://viewer.dev/in.mp4?token=TOKEN_CANARY",
+            "-headers",
+            "Authorization: Bearer AUTH_ARG_CANARY",
+            "-vf",
+            "subtitles=/share/ARG_PATH_CANARY.ass",
+            "-c:v",
+            "h264_nvenc",
             "relative/OUTPUT_PATH_CANARY.mp4",
         ),
         stderr_head=(
@@ -95,14 +112,24 @@ def test_report_filters_paths_authorities_tokens_and_multiline_keys_before_persi
         ),
     )
     report = _report(
-        ffmpeg=raw, converter_alias="worker.internal",
+        ffmpeg=raw,
+        converter_alias="worker.internal",
         source_basename="viewer.192.0.2.11.mp4",
     )
     stored = json.dumps(report.to_payload(), ensure_ascii=False)
     assert "CANARY" not in stored
-    for token in ("192.0.2.11", "2001:db8::11", "storage.dev", "test.internal",
-                  "storage.example", "closed.example", "worker.internal",
-                  "<script>", "\u202e", "\\u0000"):
+    for token in (
+        "192.0.2.11",
+        "2001:db8::11",
+        "storage.dev",
+        "test.internal",
+        "storage.example",
+        "closed.example",
+        "worker.internal",
+        "<script>",
+        "\u202e",
+        "\\u0000",
+    ):
         assert token not in stored
     assert "final error" in report.render()
     assert report.converter_alias is None
@@ -110,17 +137,25 @@ def test_report_filters_paths_authorities_tokens_and_multiline_keys_before_persi
 
 @pytest.mark.parametrize("locale", ["en", "ru"])
 def test_report_caps_utf8_keeps_both_edges_and_adds_only_screen_footer(locale):
-    report = _report(ffmpeg=_failure(
-        argv=("ffmpeg", "-c:v", "copy"),
-        stderr_head="input header\n" + "漢 " * 4000 + "\npartial key fragment HEAD_CANARY",
-        stderr_tail="partial credential TAIL_CANARY\n" + "字 " * 4000 + "\nlast failure",
-        stderr_omitted=True,
-    ))
+    report = _report(
+        ffmpeg=_failure(
+            argv=("ffmpeg", "-c:v", "copy"),
+            stderr_head="input header\n"
+            + "漢 " * 4000
+            + "\npartial key fragment HEAD_CANARY",
+            stderr_tail="partial credential TAIL_CANARY\n"
+            + "字 " * 4000
+            + "\nlast failure",
+            stderr_omitted=True,
+        )
+    )
     body = report.render(locale)
     assert "input header" in body
     assert "last failure" in body
     assert "CANARY" not in body
-    assert ("Some output omitted" if locale == "en" else "Часть вывода пропущена") in body
+    assert (
+        "Some output omitted" if locale == "en" else "Часть вывода пропущена"
+    ) in body
     for screen in ReportScreen:
         copied = report.render(locale, screen=screen)
         assert copied.rsplit("\n", 1)[0] == body

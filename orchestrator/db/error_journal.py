@@ -41,8 +41,13 @@ async def record_terminal(
         ON CONFLICT (terminal_event_id) DO NOTHING
         RETURNING id
         """,
-        str(event_id), edition_id, playlist_id, report.attempt, report.reason_key,
-        _encoded(report), report.occurred_at,
+        str(event_id),
+        edition_id,
+        playlist_id,
+        report.attempt,
+        report.reason_key,
+        _encoded(report),
+        report.occurred_at,
     )
 
 
@@ -59,15 +64,18 @@ async def _claim_event(
 ) -> bool:
     if event_id is None:
         return True
-    return bool(await conn.fetchval(
-        """
+    return bool(
+        await conn.fetchval(
+            """
         INSERT INTO error_producer_events (producer, operation, resource, event_id)
         VALUES ($1, $2, $3, $4)
         ON CONFLICT DO NOTHING
         RETURNING true
         """,
-        *scope, str(event_id),
-    ))
+            *scope,
+            str(event_id),
+        )
+    )
 
 
 async def record_failure(
@@ -107,7 +115,10 @@ async def record_failure(
                 END
             RETURNING id
             """,
-            *scope, report.reason_key, _encoded(report), report.occurred_at,
+            *scope,
+            report.reason_key,
+            _encoded(report),
+            report.occurred_at,
         )
 
 
@@ -136,7 +147,8 @@ async def record_recovery(
             )
             SELECT count(*) FROM recovered
             """,
-            *scope, occurred_at,
+            *scope,
+            occurred_at,
         )
 
 
@@ -156,19 +168,23 @@ async def recent(conn: asyncpg.Connection, *, limit: int = 100) -> list[asyncpg.
 
 
 async def unread_count(conn: asyncpg.Connection) -> int:
-    return await conn.fetchval("SELECT count(*) FROM error_incidents WHERE read_at IS NULL")
+    return await conn.fetchval(
+        "SELECT count(*) FROM error_incidents WHERE read_at IS NULL"
+    )
 
 
 async def mark_read(conn: asyncpg.Connection, incident_id: UUID) -> bool:
     """Update only the named row and keep the first read time on retries."""
-    return bool(await conn.fetchval(
-        """
+    return bool(
+        await conn.fetchval(
+            """
         UPDATE error_incidents SET read_at = COALESCE(read_at, CURRENT_TIMESTAMP)
         WHERE id = $1
         RETURNING true
         """,
-        incident_id,
-    ))
+            incident_id,
+        )
+    )
 
 
 async def current_reports(
@@ -214,7 +230,10 @@ class LibraryFailure:
 
 
 async def current_library_failures(
-    conn: asyncpg.Connection, *, edition_ids: tuple[UUID, ...], playlist_ids: tuple[UUID, ...]
+    conn: asyncpg.Connection,
+    *,
+    edition_ids: tuple[UUID, ...],
+    playlist_ids: tuple[UUID, ...],
 ) -> dict[tuple[str, UUID], LibraryFailure]:
     """Resolve both row types in one batch, guarding against obsolete attempts."""
     if not edition_ids and not playlist_ids:
@@ -251,11 +270,15 @@ async def current_library_failures(
             ORDER BY last_at DESC, id DESC LIMIT 1
         ) incident ON true
         """,
-        edition_ids, playlist_ids,
+        edition_ids,
+        playlist_ids,
     )
     return {
         (row["kind"], row["resource_id"]): LibraryFailure(
-            row["incident_id"], row["job_id"], row["attempts"], row["finished_at"],
+            row["incident_id"],
+            row["job_id"],
+            row["attempts"],
+            row["finished_at"],
             read_report(row) if row["report"] is not None else None,
         )
         for row in rows
@@ -283,7 +306,8 @@ async def prune(conn: asyncpg.Connection) -> int:
             )
             SELECT count(*) FROM deleted
             """,
-            _RETENTION_DAYS, _PRUNE_BATCH_SIZE,
+            _RETENTION_DAYS,
+            _PRUNE_BATCH_SIZE,
         )
         await conn.execute(
             """
@@ -297,6 +321,7 @@ async def prune(conn: asyncpg.Connection) -> int:
             WHERE (event.producer, event.operation, event.resource, event.event_id)
                 = (expired.producer, expired.operation, expired.resource, expired.event_id)
             """,
-            _RETENTION_DAYS, _PRUNE_BATCH_SIZE,
+            _RETENTION_DAYS,
+            _PRUNE_BATCH_SIZE,
         )
     return deleted

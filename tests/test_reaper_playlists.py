@@ -224,19 +224,21 @@ async def test_real_playlist_attempts_repeat_recover_and_reopen_in_journal(
         )
         incident_ids = {row["id"] for row in ids}
         return [
-            row for row in await error_journal.recent(db_conn) if row["id"] in incident_ids
+            row
+            for row in await error_journal.recent(db_conn)
+            if row["id"] in incident_ids
         ]
 
     state["delete_fails"] = {private_key}
     await reaper.reap_playlists_once(pool)
     await diagnostic_events.flush_pending(pool)
-    first, = await current_playlist_incidents()
+    (first,) = await current_playlist_incidents()
     await error_journal.mark_read(db_conn, first["id"])
     assert calls["finished"] == []
 
     await reaper.reap_playlists_once(pool)
     await diagnostic_events.flush_pending(pool)
-    repeated, = await current_playlist_incidents()
+    (repeated,) = await current_playlist_incidents()
     assert repeated["id"] == first["id"]
     assert repeated["repeat_count"] == 2
     assert repeated["first_at"] == first["first_at"]
@@ -254,12 +256,12 @@ async def test_real_playlist_attempts_repeat_recover_and_reopen_in_journal(
     with monkeypatch.context() as patch:
         patch.setattr(error_journal, "record_recovery", unavailable)
         await diagnostic_events.flush_pending(pool)
-        open_incident, = await current_playlist_incidents()
+        (open_incident,) = await current_playlist_incidents()
         assert open_incident["recovered_at"] is None
 
     assert "private database connection detail" not in caplog.text
     await diagnostic_events.flush_pending(pool)
-    recovered, = await current_playlist_incidents()
+    (recovered,) = await current_playlist_incidents()
     assert recovered["recovered_at"] is not None
 
     state["delete_fails"] = {private_key}

@@ -94,7 +94,10 @@ def classify(probe_json: dict) -> str:
 
 
 def _read_access_log(
-    path: Path, uri: str, *, day: date | None = None,
+    path: Path,
+    uri: str,
+    *,
+    day: date | None = None,
 ) -> tuple[datetime, datetime | None, tuple[int, int]]:
     first = last = None
     with path.open(encoding="utf-8", errors="replace") as log:
@@ -117,7 +120,10 @@ def _read_access_log(
 
 
 def edge_log_window(
-    log_path: Path, uri: str, *, now: datetime | None = None,
+    log_path: Path,
+    uri: str,
+    *,
+    now: datetime | None = None,
 ) -> tuple[datetime | None, datetime | None]:
     """Return coverage start and last fetch, or defer when coverage is uncertain."""
     daily_dir = daily_log_directory(log_path)
@@ -135,7 +141,9 @@ def edge_log_window(
         if first > since:
             return first, None
         try:
-            legacy_write = datetime.fromtimestamp(log_path.stat().st_mtime, timezone.utc)
+            legacy_write = datetime.fromtimestamp(
+                log_path.stat().st_mtime, timezone.utc
+            )
         except FileNotFoundError:
             legacy_write = None
         if legacy_write is not None and legacy_write >= max(since, first):
@@ -147,7 +155,9 @@ def edge_log_window(
         seen = set()
         # Scan the at-most-two UTC shards that cover the quiet window.
         while day <= now.date():
-            _, last_in_shard, identity = _read_access_log(daily_log_path(log_path, day), uri, day=day)
+            _, last_in_shard, identity = _read_access_log(
+                daily_log_path(log_path, day), uri, day=day
+            )
             if identity in seen:
                 return None, None
             seen.add(identity)
@@ -214,7 +224,9 @@ async def _repack_one(conn, row, work_dir: Path, log_path: Path) -> tuple[str, s
     async def blocked() -> str | None:
         now = datetime.now(timezone.utc)
         log_start, last_fetch = edge_log_window(
-            log_path, f"/blob/{row['edition_id']}.mp4", now=now,
+            log_path,
+            f"/blob/{row['edition_id']}.mp4",
+            now=now,
         )
         return deferral_reason(
             now=now,

@@ -758,7 +758,9 @@ async def _process_job(
             try:
                 if isinstance(exc, FfmpegFailed) and exc.context is not None:
                     await client.failed(
-                        job_id, attempt=attempt, reason_key=reason_key,
+                        job_id,
+                        attempt=attempt,
+                        reason_key=reason_key,
                         failure_context=exc.context,
                     )
                 else:

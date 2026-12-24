@@ -38,8 +38,8 @@ from orchestrator.reaper import run_reaper
 from orchestrator.resolve import router as resolve_router
 from orchestrator.web.error_boundary import interface_error_boundary
 from orchestrator.web.routes_auth import router as auth_router
-from orchestrator.web.routes_error_journal import router as error_journal_router
 from orchestrator.web.routes_episodes import router as episodes_router
+from orchestrator.web.routes_error_journal import router as error_journal_router
 from orchestrator.web.routes_folder import router as folder_router
 from orchestrator.web.routes_playlists import router as playlists_router
 from orchestrator.web.routes_preview import router as preview_router
@@ -135,7 +135,9 @@ async def lifespan(app: FastAPI):
         )
     )
     reaper_task = asyncio.create_task(run_reaper(app.state.db_pool))
-    backup_event_task = asyncio.create_task(run_backup_event_consumer(app.state.db_pool))
+    backup_event_task = asyncio.create_task(
+        run_backup_event_consumer(app.state.db_pool)
+    )
     try:
         yield
     finally:

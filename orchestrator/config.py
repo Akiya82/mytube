@@ -10,7 +10,6 @@ from urllib.parse import urlsplit
 from pydantic import Field, StringConstraints, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-
 ConverterReportAlias = Annotated[
     str, StringConstraints(pattern=r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,30}[A-Za-z0-9])?$")
 ]
@@ -59,7 +58,9 @@ class Settings(BaseSettings):
     # caller; a service that started with an empty one would look healthy
     # while being open.
     worker_token: str
-    converter_report_aliases: dict[str, ConverterReportAlias] = Field(default_factory=dict)
+    converter_report_aliases: dict[str, ConverterReportAlias] = Field(
+        default_factory=dict
+    )
     # How long a queued transcode waits with no converter check-in
     # before the interface switches to "waiting for a converter" instead of
     # plain "queued". Must stay comfortably longer than the converter's own

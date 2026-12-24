@@ -912,7 +912,9 @@ def test_explicit_multichannel_aac_rejects_a_noncanonical_result(monkeypatch, tm
     assert client.failed_calls == ["failed.reason.unknown"]
 
 
-def test_conversion_keeps_bounded_ffmpeg_context_when_reporting_failure(monkeypatch, tmp_path):
+def test_conversion_keeps_bounded_ffmpeg_context_when_reporting_failure(
+    monkeypatch, tmp_path
+):
     from mytube_media.runner import FfmpegFailed, FfmpegStage, FfmpegStderrCapture
 
     stderr = FfmpegStderrCapture()

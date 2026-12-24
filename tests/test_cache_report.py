@@ -19,11 +19,17 @@ def test_new_ip_field_is_validated_without_rejecting_older_records():
     prefix = f"{TIME} /blob/a.mp4 - MISS 206 4"
     for fields in ("", " 0", " - 192.0.2.17", " 0 2001:db8::17"):
         assert parse_access_line(f"{prefix}{fields}\n") is not None
-    for fields in (" 0 not-an-address", " 0 2001:db8::17%eth0", " 0 192.0.2.17 trailing"):
+    for fields in (
+        " 0 not-an-address",
+        " 0 2001:db8::17%eth0",
+        " 0 192.0.2.17 trailing",
+    ):
         assert parse_access_line(f"{prefix}{fields}\n") is None
 
 
-def test_report_reads_legacy_and_daily_once_and_keeps_addresses_private(tmp_path, capsys):
+def test_report_reads_legacy_and_daily_once_and_keeps_addresses_private(
+    tmp_path, capsys
+):
     log = tmp_path / "blob_access.log"
     log.write_text(f"{TIME} /blob/a.mp4 - MISS 206 4 0\n")
     daily = tmp_path / "delivery"
@@ -47,6 +53,7 @@ def test_report_reads_legacy_and_daily_once_and_keeps_addresses_private(tmp_path
     log.unlink()
     assert cache_report(str(log), since="2026-08-22T00:00:00Z") == 0
     assert "lines read: 2, parsed: 1" in capsys.readouterr().out
+
 
 # MYTUBE_SLICE_SIZE's default (see cache_warm.DEFAULT_CHUNK_SIZE); alignment
 # in cache_report follows this unless a test overrides the env var.
