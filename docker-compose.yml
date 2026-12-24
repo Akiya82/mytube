@@ -54,9 +54,12 @@ services:
       # this also covers direct inspection like `test -d "$MYTUBE_BACKUP_DIR"`).
       MYTUBE_BACKUP_DIR: "${MYTUBE_BACKUP_DIR:-/backups}"
       MYTUBE_BACKUP_KEEP_DAYS: "${MYTUBE_BACKUP_KEEP_DAYS:-7}"
+      MYTUBE_BACKUP_EVENTS_DIR: /var/lib/mytube/backup-events
+      MYTUBE_BACKUP_EVENTS_GID: "10001"
     volumes:
       - ./backup/backup.sh:/backup/backup.sh:ro
       - ./data/backups:/backups
+      - backup_events:/var/lib/mytube/backup-events
     depends_on:
       db:
         condition: service_healthy
@@ -74,6 +77,9 @@ services:
     # variable already reaches this container -- no explicit environment:
     # entry needed for any of them.
     env_file: .env
+    group_add:
+      # Shared with the backup writer so the API can acknowledge events.
+      - "10001"
     depends_on:
       db:
         condition: service_healthy
@@ -81,6 +87,7 @@ services:
         condition: service_healthy
     volumes:
       - nginx_logs:/var/log/nginx:ro
+      - backup_events:/var/lib/mytube/backup-events
       - ./ingest:/ingest
       - ${MYTUBE_SHARE_HOST_PATH:-./share}:/share:ro
     healthcheck:
@@ -172,3 +179,4 @@ volumes:
   db_data: {}
   storage_data: {}
   nginx_logs: {}
+  backup_events: {}

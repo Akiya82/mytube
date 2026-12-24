@@ -17,12 +17,16 @@ set -euo pipefail
 
 BACKUP_DIR="${MYTUBE_BACKUP_DIR:-/backups}"
 KEEP_DAYS="${MYTUBE_BACKUP_KEEP_DAYS:-7}"
+EVENT_DIR="${MYTUBE_BACKUP_EVENTS_DIR:-}"
+EVENT_GID="${MYTUBE_BACKUP_EVENTS_GID:-}"
+MAX_PENDING_EVENTS=256
 
 dump_once() {
-  mkdir -p "$BACKUP_DIR"
-  local ts out
-  ts="$(date -u +%Y%m%dT%H%M%SZ)"
+  mkdir -p "$BACKUP_DIR" || return 1
+  local ts out pending
+  ts="$(date -u +%Y%m%dT%H%M%SZ)" || return 1
   out="$BACKUP_DIR/mytube-${ts}.sql.gz"
+  pending="$(mktemp "$BACKUP_DIR/.mytube-${ts}.XXXXXXXX")" || return 1
 
   # --clean --if-exists makes the dump self-sufficient: it emits DROP ... IF
   # EXISTS before every CREATE, so it restores into a live database as well as
@@ -45,11 +49,11 @@ dump_once() {
   # itself is deliberately not excluded: a real-cost password hash is
   # exactly what a backup is for, and a restore that left nobody able to
   # sign in would be the worse outcome.
-  if pg_dump --clean --if-exists --exclude-table-data=public.sessions "$MYTUBE_DATABASE_URL" | gzip > "${out}.tmp"; then
-    mv "${out}.tmp" "$out"
+  if pg_dump --clean --if-exists --exclude-table-data=public.sessions "$MYTUBE_DATABASE_URL" 2>/dev/null \
+      | gzip > "$pending" && mv -- "$pending" "$out"; then
     echo "backup: ok -- $out ($(wc -c < "$out") bytes)"
   else
-    rm -f "${out}.tmp"
+    rm -f -- "$pending"
     echo "backup: FAILED at $ts" >&2
     return 1
   fi
@@ -59,12 +63,60 @@ dump_once() {
   find "$BACKUP_DIR" -name 'mytube-*.sql.gz' -mtime "+${KEEP_DAYS}" -delete
 }
 
+# A short exclusive lock serializes publication, including one-shot runs
+# alongside the scheduler. The consumer only sees completed JSON records.
+publish_outcome() (
+  local outcome="$1" reason="$2" occurred_at event_id
+  [[ -n "$EVENT_DIR" ]] || return 0
+  umask 007
+  mkdir -p -- "$EVENT_DIR" || return 1
+  exec 9>>"$EVENT_DIR/.producer.lock" || return 1
+  timeout 5 flock -x 9 || return 1
+  if [[ -n "$EVENT_GID" ]]; then
+    [[ "$EVENT_GID" =~ ^[0-9]+$ ]] || return 1
+    chgrp "$EVENT_GID" "$EVENT_DIR" || return 1
+    chmod 2770 "$EVENT_DIR" || return 1
+  fi
+
+  shopt -s nullglob
+  local events=("$EVENT_DIR"/*.json)
+  (( ${#events[@]} < MAX_PENDING_EVENTS )) || return 1
+  occurred_at="${EPOCHREALTIME:-}"
+  if [[ ! "$occurred_at" =~ ^[0-9]{10}\.[0-9]{6}$ ]]; then
+    occurred_at="$(date -u +%s).000000" || return 1
+  fi
+  read -r event_id < /proc/sys/kernel/random/uuid || return 1
+
+  # Reserve a single staging name while the producer lock is held, so
+  # interrupted writers cannot accumulate temporary event files.
+  local pending="$EVENT_DIR/.pending"
+  rm -f -- "$pending" || return 1
+  trap 'rm -f -- "$pending"' EXIT
+  printf '{"version":1,"id":"%s","operation":"database_dump","outcome":"%s","reason":"%s","occurred_at":"%s"}\n' \
+    "$event_id" "$outcome" "$reason" "$occurred_at" >"$pending" || return 1
+  sync "$pending" || return 1
+  mv -- "$pending" "$EVENT_DIR/$occurred_at-$event_id.json" || return 1
+  sync "$EVENT_DIR"
+)
+
+run_backup() {
+  local status=0 outcome=succeeded reason=completed
+  dump_once || status=$?
+  if (( status != 0 )); then
+    outcome=failed
+    reason=backup_failed
+  fi
+  publish_outcome "$outcome" "$reason" 2>/dev/null \
+    || echo "backup: could not publish the backup outcome" >&2
+  return "$status"
+}
+
 if [[ "${1:-}" == "--once" ]]; then
-  dump_once
+  run_backup
   exit $?
 fi
 
 while true; do
-  dump_once || echo "backup: run failed, will retry after the usual interval" >&2
+  run_backup || echo "backup: run failed, will retry after the usual interval" >&2
   sleep 86400
 done
