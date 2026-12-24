@@ -279,7 +279,7 @@ def build(tmp_path, monkeypatch):
         Path(destination).write_bytes(b"stub member bytes")
 
     async def fake_run_ffmpeg_with_progress(
-        argv, *, duration_seconds, on_progress, should_cancel, timeout
+        argv, *, duration_seconds, on_progress, should_cancel, timeout, stage
     ):
         """Stands in for `mytube_media.runner.run_ffmpeg_with_progress` --
         no real subprocess. Emits exactly one closed progress block (as if

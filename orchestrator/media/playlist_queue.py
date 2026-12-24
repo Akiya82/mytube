@@ -77,7 +77,7 @@ from pathlib import Path
 import asyncpg
 
 from mytube_media import compat
-from mytube_media.runner import run_ffmpeg_with_progress
+from mytube_media.runner import FfmpegStage, run_ffmpeg_with_progress
 from orchestrator.config import get_settings
 from orchestrator.db import queries
 from orchestrator.media import playlist_build
@@ -350,6 +350,7 @@ async def process_playlist_build(pool: asyncpg.Pool, job: PlaylistBuildJob) -> N
     def _should_cancel() -> bool:
         return cancel_state["requested"]
 
+    failure_stage = "playlist_inputs"
     try:
         async with pool.acquire() as conn:
             members = await queries.playlist_build_inputs(conn, job.playlist_id)
@@ -378,6 +379,7 @@ async def process_playlist_build(pool: asyncpg.Pool, job: PlaylistBuildJob) -> N
                 parity.reason_params,
             )
 
+        failure_stage = "playlist_scratch"
         required = playlist_build.required_build_bytes(live)
         free = await asyncio.to_thread(
             lambda: shutil.disk_usage(settings.work_dir).free
@@ -402,12 +404,14 @@ async def process_playlist_build(pool: asyncpg.Pool, job: PlaylistBuildJob) -> N
             # eight-gigabyte rip, and a download that outlasts the reaper's
             # own stale threshold must not get its job requeued out from
             # under it while the transfer is still healthily in flight.
+            failure_stage = "playlist_download"
             await heartbeat_while(
                 lambda: download_object_to_file(member["object_key"], str(source)),
                 heartbeat=_heartbeat,
                 stage="working",
             )
 
+            failure_stage = FfmpegStage.PLAYLIST_SEGMENT
             cmd = playlist_build.build_segment_command(source, segment)
             cmd = cmd[:-1] + ["-progress", "pipe:1", "-nostats", cmd[-1]]
 
@@ -427,13 +431,16 @@ async def process_playlist_build(pool: asyncpg.Pool, job: PlaylistBuildJob) -> N
                 on_progress=on_progress,
                 should_cancel=_should_cancel,
                 timeout=SEGMENT_TIMEOUT_SECONDS,
+                stage=FfmpegStage.PLAYLIST_SEGMENT,
             )
             if result.cancelled:
                 raise _JobCancelled()
 
+            failure_stage = "playlist_segment_check"
             duration = await _check_segment(segment)
 
             key = f"{uuid.uuid4()}.mp4"
+            failure_stage = "playlist_upload"
             await heartbeat_while(
                 lambda: put_object_from_file(str(segment), key, SEGMENT_CONTENT_TYPE),
                 heartbeat=_heartbeat,
@@ -459,10 +466,12 @@ async def process_playlist_build(pool: asyncpg.Pool, job: PlaylistBuildJob) -> N
                 )
             )
 
+        failure_stage = "playlist_manifest"
         check = playlist_build.validate_manifest(sections, set(uploaded))
         if not check.ok:
             raise _SegmentCheckError(f"{check.reason_key}: {check.reason_params}")
 
+        failure_stage = "playlist_publish"
         async with pool.acquire() as conn:
             swapped = await queries.set_playlist_built(
                 conn, job.playlist_id, "hls", artifacts
@@ -487,7 +496,7 @@ async def process_playlist_build(pool: asyncpg.Pool, job: PlaylistBuildJob) -> N
         await _discard(uploaded)
         await _finish(pool, job, outcome="cancelled")
     except Exception as exc:
-        logger.exception("playlist build %s failed", job.playlist_id)
+        logger.exception("playlist build %s failed during %s", job.playlist_id, failure_stage)
         await _discard(uploaded)
         reason_key = _reason_key_for(exc)
         await _finish(

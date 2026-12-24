@@ -6,10 +6,8 @@ front of it.
 
 Same split as `mytube_media.remux`: everything here is a pure
 function over plain values, unit-testable with no ffmpeg installed, no
-database and no network. There is exactly one ffmpeg runner in this
-codebase -- `remux.run_ffmpeg` -- and the caller imports it directly;
-this module never defines a second one, so there is one error type and
-one stderr-trimming rule.
+database and no network. The playlist consumer runs these commands
+through the shared progress and failure-context runner.
 
 **Which mechanism this builds, and why.** A playlist is served as a
 generated manifest listing its members, not as one physically joined
