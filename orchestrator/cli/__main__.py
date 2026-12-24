@@ -674,7 +674,7 @@ def cache_warm_command(
 def cache_report_command(
     log_path: str = typer.Argument(
         None,
-        help="Path to blob_access.log; defaults to MYTUBE_BLOB_ACCESS_LOG from settings",
+        help="Read one log file. By default, read the configured edge log and its daily files.",
     ),
     since: str = typer.Option(
         None, "--since", help="Only count lines no older than this moment (ISO 8601)"
@@ -682,7 +682,7 @@ def cache_report_command(
 ) -> None:
     """Count cache hits and misses since a viewing session, exiting non-zero on a double fetch."""
     path = log_path or get_settings().blob_access_log
-    code = _cache_report(path, since=since)
+    code = _cache_report(path, since=since, include_daily=log_path is None)
     raise typer.Exit(code)
 
 

@@ -4,20 +4,49 @@ All synthetic logs use the exact field order of `log_format cache_audit` in
 edge/nginx.conf.template:
 
     $time_iso8601 $uri $slice_range $upstream_cache_status $status
-    $body_bytes_sent $client_range_start
+    $body_bytes_sent $client_range_start $remote_addr
 
-The seventh field (`client_range_start`) is OPTIONAL in real logs -- a real
-`blob_access.log` spans the edge recreate that introduced it -- so `_line`
-below defaults to omitting it, matching a pre-recreate line, and callers
-pass it explicitly to build a post-recreate line.
-
-No `$remote_addr` anywhere in the format -- the parser under test has no
-notion of an IP address, and none of these fixtures include one.
+The last two fields are optional for historical logs. The report tests
+count the new records without emitting their addresses.
 """
 
-from orchestrator.cli.cache_report import cache_report
+from orchestrator.cli.cache_report import cache_report, parse_access_line
 
 TIME = "2026-08-21T20:00:00+00:00"
+
+
+def test_new_ip_field_is_validated_without_rejecting_older_records():
+    prefix = f"{TIME} /blob/a.mp4 - MISS 206 4"
+    for fields in ("", " 0", " - 192.0.2.17", " 0 2001:db8::17"):
+        assert parse_access_line(f"{prefix}{fields}\n") is not None
+    for fields in (" 0 not-an-address", " 0 2001:db8::17%eth0", " 0 192.0.2.17 trailing"):
+        assert parse_access_line(f"{prefix}{fields}\n") is None
+
+
+def test_report_reads_legacy_and_daily_once_and_keeps_addresses_private(tmp_path, capsys):
+    log = tmp_path / "blob_access.log"
+    log.write_text(f"{TIME} /blob/a.mp4 - MISS 206 4 0\n")
+    daily = tmp_path / "delivery"
+    daily.mkdir()
+    current_day = daily / "blob_access.2026-08-22.log"
+    current_day.write_text(
+        "2026-08-22T00:00:00Z /blob/b.mp4 - MISS 206 4 0 2001:db8::17\n"
+        "2026-08-22T00:00:04Z /blob/b.mp4 - MISS 206 4 0 not-an-address\n"
+    )
+    (daily / "blob_access.2026-08-23.log").hardlink_to(current_day)
+
+    assert cache_report(str(log)) == 0
+    report = capsys.readouterr().out
+    assert "lines read: 3, parsed: 2" in report
+    assert "unique chunks: 2" in report
+    assert "2001:db8::17" not in report
+
+    assert cache_report(str(log), include_daily=False) == 0
+    assert "lines read: 1, parsed: 1" in capsys.readouterr().out
+
+    log.unlink()
+    assert cache_report(str(log), since="2026-08-22T00:00:00Z") == 0
+    assert "lines read: 2, parsed: 1" in capsys.readouterr().out
 
 # MYTUBE_SLICE_SIZE's default (see cache_warm.DEFAULT_CHUNK_SIZE); alignment
 # in cache_report follows this unless a test overrides the env var.

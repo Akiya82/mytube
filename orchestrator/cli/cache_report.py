@@ -6,21 +6,15 @@ the `log_format cache_audit` directive in edge/nginx.conf.template:
 
     log_format cache_audit '$time_iso8601 $uri $slice_range '
                             '$upstream_cache_status $status $body_bytes_sent '
-                            '$client_range_start';
+                            '$client_range_start $remote_addr';
 
 If that directive's field list or order ever changes, this regex must
 change with it -- a silent mismatch does not error, it just parses zero
 lines, which is exactly the failure mode the zero-parsed-lines guard below
 exists to catch instead of quietly reporting "no violations found". The
-seventh field is matched as OPTIONAL: a real `blob_access.log` spans the
-edge recreate that introduced it, so the same file legitimately contains
-both six-field lines (recorded before) and seven-field lines (recorded
-after), and a mandatory group would make every pre-recreate line
-unparseable and quietly shrink the measured window instead of just leaving
-those lines unattributed.
-
-No viewer IP anywhere in the format or in this module: the report's
-output is meant to be safe to paste into an issue on the public repo.
+last two fields are optional to support six- and seven-field historical
+logs. The eighth field is a validated IPv4 or IPv6 address. The report
+omits viewer addresses and remains safe to paste into a public issue.
 
 **What "empty slice_range" actually means, and what changed here.** Live
 measurement against this exact stack (two full downloads of the same
@@ -58,15 +52,18 @@ reporting below.
 import os
 import re
 from collections import Counter
-from datetime import datetime
+from datetime import date, datetime, timezone
+from ipaddress import ip_address
+from pathlib import Path
 
 from orchestrator.cli.cache_warm import _parse_size
 
 LINE_RE = re.compile(
     r"(?P<time>\S+) (?P<uri>\S+) (?P<slice_range>\S+) "
     r"(?P<cache_status>\S+) (?P<status>\d+) (?P<bytes>\d+)"
-    r"(?: (?P<client_range_start>\S+))?"
+    r"(?: (?P<client_range_start>\S+)(?: (?P<remote_addr>\S+))?)?"
 )
+_DAILY_LOG_NAME = re.compile(r"blob_access\.(\d{4}-\d{2}-\d{2})\.log")
 
 # Statuses that mean nginx went to storage for this chunk. HIT and
 # UPDATING mean it did not -- UPDATING is served stale while a background
@@ -79,10 +76,64 @@ VIOLATION_EXIT_CODE = 1
 OK_EXIT_CODE = 0
 
 
-def _parse_since(value: str) -> datetime:
-    # Accepts the same $time_iso8601 shape nginx logs (e.g.
-    # "2026-08-21T20:00:00+00:00"), plus a bare "Z" suffix for convenience.
-    return datetime.fromisoformat(value.replace("Z", "+00:00"))
+def parse_log_time(value: str) -> datetime:
+    parsed = datetime.fromisoformat(value)
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
+def parse_access_line(line: str) -> re.Match | None:
+    record = LINE_RE.fullmatch(line.rstrip("\r\n"))
+    if record is not None and record["remote_addr"] is not None:
+        address = record["remote_addr"]
+        if "%" in address:
+            return None
+        try:
+            ip_address(address)
+        except ValueError:
+            return None
+    return record
+
+
+def daily_log_directory(legacy: Path) -> Path:
+    return legacy.parent / "delivery"
+
+
+def daily_log_path(legacy: Path, day: date) -> Path:
+    return daily_log_directory(legacy) / f"blob_access.{day.isoformat()}.log"
+
+
+def _report_paths(legacy: Path, since: datetime | None, include_daily: bool) -> list[Path]:
+    if not include_daily or legacy.name != "blob_access.log":
+        return [legacy]
+    paths = [legacy] if legacy.exists() else []
+    try:
+        candidates = sorted(daily_log_directory(legacy).iterdir())
+    except FileNotFoundError:
+        candidates = []
+    for candidate in candidates:
+        match = _DAILY_LOG_NAME.fullmatch(candidate.name)
+        if match is None:
+            continue
+        try:
+            day = date.fromisoformat(match[1])
+        except ValueError:
+            continue
+        if since is None or day >= since.date():
+            paths.append(candidate)
+    return paths
+
+
+def _log_lines(paths: list[Path]):
+    seen = set()
+    for path in paths:
+        with path.open(encoding="utf-8", errors="replace") as log:
+            stat = os.fstat(log.fileno())
+            identity = (stat.st_dev, stat.st_ino)
+            if identity not in seen:
+                seen.add(identity)
+                yield from log
 
 
 def _align_master_line_range(offset_str: str | None, slice_size: int) -> str | None:
@@ -104,8 +155,10 @@ def _align_master_line_range(offset_str: str | None, slice_size: int) -> str | N
     return f"bytes={aligned}-{aligned + slice_size - 1}"
 
 
-def cache_report(log_path: str, since: str | None = None) -> int:
-    """Parse `log_path` (cache_audit format), report on storage re-fetches.
+def cache_report(log_path: str, since: str | None = None, *, include_daily: bool = True) -> int:
+    """Report storage re-fetches in the legacy and daily cache audit logs.
+
+    An explicit path can opt out of looking for daily siblings.
 
     Returns the process exit code: 0 if no chunk was fetched from storage
     more than once, 1 if the cache criterion was violated, and 2 if there was
@@ -120,7 +173,7 @@ def cache_report(log_path: str, since: str | None = None) -> int:
     `cache_audit`.
     """
     read_count = 0
-    since_dt = _parse_since(since) if since else None
+    since_dt = parse_log_time(since) if since else None
     slice_size = _parse_size(os.environ.get("MYTUBE_SLICE_SIZE", "1m"))
 
     per_slice: Counter[tuple[str, str]] = Counter()
@@ -128,18 +181,19 @@ def cache_report(log_path: str, since: str | None = None) -> int:
     parsed_count = 0
     unattributed_count = 0
 
-    with open(log_path, encoding="utf-8", errors="replace") as f:
-        for line in f:
+    try:
+        paths = _report_paths(Path(log_path), since_dt, include_daily)
+        for line in _log_lines(paths):
             if not line.strip():
                 continue
             read_count += 1
-            m = LINE_RE.match(line)
+            m = parse_access_line(line)
             if not m:
                 continue
 
             if since_dt is not None:
                 try:
-                    line_time = datetime.fromisoformat(m["time"])
+                    line_time = parse_log_time(m["time"])
                 except ValueError:
                     continue
                 if line_time < since_dt:
@@ -161,6 +215,9 @@ def cache_report(log_path: str, since: str | None = None) -> int:
             per_slice[key] += 1
             if m["cache_status"] in UPSTREAM_STATUSES:
                 upstream_hits[key] += 1
+    except OSError:
+        print("not enough data: a selected edge log could not be read")
+        return INSUFFICIENT_DATA_EXIT_CODE
 
     if parsed_count == 0:
         print(

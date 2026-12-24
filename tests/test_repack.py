@@ -2,9 +2,11 @@
 rewrite end to end with storage and the catalog replaced by local stand-ins.
 """
 
+import os
 import shutil
 import subprocess
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 
@@ -63,6 +65,73 @@ def test_an_empty_edge_log_starts_when_the_edge_created_it(tmp_path):
 
     assert last is None
     assert abs((datetime.now(timezone.utc) - start).total_seconds()) < 60
+
+
+@pytest.fixture
+def midnight_logs(tmp_path):
+    directory = tmp_path / "delivery"
+    directory.mkdir()
+    coverage = datetime(2026, 10, 22, 21, tzinfo=timezone.utc)
+    (directory / "coverage-start").write_text(coverage.isoformat())
+    logs = [directory / f"blob_access.2026-10-{day}.log" for day in (22, 23)]
+    for log in logs:
+        log.touch()
+    now = datetime(2026, 10, 23, 0, 25, tzinfo=timezone.utc)
+    return tmp_path / "blob_access.log", logs, coverage, now
+
+
+def test_daily_edge_logs_cover_midnight_and_detect_a_fetch_in_yesterday_shard(midnight_logs):
+    legacy, (previous, current), coverage, now = midnight_logs
+    uri = f"/blob/{EDITION}.mp4"
+    assert repack.edge_log_window(legacy, uri, now=now) == (coverage, None)
+
+    started = datetime(2026, 10, 22, 23, 50, tzinfo=timezone.utc)
+    previous.write_text(f"{started.isoformat()} {uri} - HIT 206 4 0 2001:db8::7\n")
+    current.write_text(f"2026-10-23T00:05:00Z {uri}x - HIT 206 4 0 192.0.2.4\n")
+    assert repack.edge_log_window(legacy, uri, now=now) == (coverage, started)
+
+
+@pytest.mark.parametrize("index", (0, 1))
+@pytest.mark.parametrize("failure", ("absent", "unreadable"))
+def test_daily_edge_logs_defer_when_a_required_shard_cannot_be_read(
+    midnight_logs, index, failure, monkeypatch,
+):
+    legacy, logs, _, now = midnight_logs
+    unavailable = logs[index]
+    if failure == "absent":
+        unavailable.unlink()
+    else:
+        open_path = Path.open
+
+        def guarded_open(path, *args, **kwargs):
+            if path == unavailable:
+                raise PermissionError(path)
+            return open_path(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "open", guarded_open)
+
+    assert repack.edge_log_window(legacy, "", now=now) == (None, None)
+
+
+def test_daily_edge_logs_defer_when_legacy_to_daily_coverage_is_unproven(midnight_logs):
+    legacy, (previous, current), _, now = midnight_logs
+    cutover = now - timedelta(minutes=10)
+    marker = previous.parent / "coverage-start"
+    marker.write_text(cutover.isoformat())
+    assert repack.edge_log_window(legacy, "", now=now) == (cutover, None)
+
+    marker.unlink()
+    assert repack.edge_log_window(legacy, "", now=now) == (None, None)
+
+    marker.write_text((now - timedelta(hours=5)).isoformat())
+    legacy.touch()
+    os.utime(legacy, (cutover.timestamp(), cutover.timestamp()))
+    assert repack.edge_log_window(legacy, "", now=now) == (None, None)
+
+    legacy.unlink()
+    current.unlink()
+    current.hardlink_to(previous)
+    assert repack.edge_log_window(legacy, "", now=now) == (None, None)
 
 
 @pytest.mark.parametrize(

@@ -14,9 +14,10 @@ done later.
 
 import asyncio
 import json
+import os
 import shutil
 import subprocess
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import asyncpg
@@ -24,6 +25,12 @@ import typer
 
 from mytube_media.compat import moov_before_mdat
 from mytube_media.remux import build_remux_command, run_ffmpeg
+from orchestrator.cli.cache_report import (
+    daily_log_directory,
+    daily_log_path,
+    parse_access_line,
+    parse_log_time,
+)
 from orchestrator.config import get_settings
 from orchestrator.db import queries
 from orchestrator.storage import (
@@ -86,27 +93,70 @@ def classify(probe_json: dict) -> str:
     return REPACK
 
 
-def edge_log_window(
-    log_path: Path, uri: str
-) -> tuple[datetime | None, datetime | None]:
-    """When the edge log starts, and when `uri` was last fetched (None if
-    never). A log nobody has written to yet starts when the edge created
-    it: an empty file's change time is its creation time.
-    """
+def _read_access_log(
+    path: Path, uri: str, *, day: date | None = None,
+) -> tuple[datetime, datetime | None, tuple[int, int]]:
     first = last = None
-    # ponytail: reads the whole log per video; a day of heavy viewing is a
-    # few hundred thousand lines, seconds per call. Index it once per run if
-    # the log ever grows past that.
-    with log_path.open(encoding="utf-8", errors="replace") as log:
+    with path.open(encoding="utf-8", errors="replace") as log:
+        stat = os.fstat(log.fileno())
         for line in log:
-            stamp, _, rest = line.partition(" ")
-            if first is None:
-                first = datetime.fromisoformat(stamp)
-            if rest.startswith(uri + " "):
-                last = stamp
+            if not line.strip():
+                continue
+            record = parse_access_line(line)
+            if record is None:
+                raise ValueError("unreadable cache audit row")
+            stamp = parse_log_time(record["time"])
+            if day is not None and stamp.date() != day:
+                raise ValueError("cache audit row belongs to another day")
+            first = min(first, stamp) if first is not None else stamp
+            if record["uri"] == uri:
+                last = max(last, stamp) if last is not None else stamp
     if first is None:
-        first = datetime.fromtimestamp(log_path.stat().st_ctime, tz=timezone.utc)
-    return first, (datetime.fromisoformat(last) if last else None)
+        first = datetime.fromtimestamp(stat.st_ctime, tz=timezone.utc)
+    return first, last, (stat.st_dev, stat.st_ino)
+
+
+def edge_log_window(
+    log_path: Path, uri: str, *, now: datetime | None = None,
+) -> tuple[datetime | None, datetime | None]:
+    """Return coverage start and last fetch, or defer when coverage is uncertain."""
+    daily_dir = daily_log_directory(log_path)
+    try:
+        if log_path.name != "blob_access.log" or not daily_dir.exists():
+            first, last, _ = _read_access_log(log_path, uri)
+            return first, last
+
+        now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+        since = now - QUIET_FOR
+        # A readable file alone cannot prove coverage before the edge
+        # started logging to this volume.
+        with (daily_dir / "coverage-start").open(encoding="ascii") as marker:
+            first = parse_log_time(marker.read(64).strip())
+        if first > since:
+            return first, None
+        try:
+            legacy_write = datetime.fromtimestamp(log_path.stat().st_mtime, timezone.utc)
+        except FileNotFoundError:
+            legacy_write = None
+        if legacy_write is not None and legacy_write >= max(since, first):
+            # A rollback or mixed writers can leave a gap in the daily logs.
+            return None, None
+
+        last = None
+        day = since.date()
+        seen = set()
+        # Scan the at-most-two UTC shards that cover the quiet window.
+        while day <= now.date():
+            _, last_in_shard, identity = _read_access_log(daily_log_path(log_path, day), uri, day=day)
+            if identity in seen:
+                return None, None
+            seen.add(identity)
+            if last_in_shard is not None and (last is None or last_in_shard > last):
+                last = last_in_shard
+            day += timedelta(days=1)
+        return first, last
+    except (OSError, ValueError):
+        return None, None
 
 
 def deferral_reason(
@@ -162,11 +212,12 @@ async def _repack_one(conn, row, work_dir: Path, log_path: Path) -> tuple[str, s
         return SKIPPED, verdict
 
     async def blocked() -> str | None:
+        now = datetime.now(timezone.utc)
         log_start, last_fetch = edge_log_window(
-            log_path, f"/blob/{row['edition_id']}.mp4"
+            log_path, f"/blob/{row['edition_id']}.mp4", now=now,
         )
         return deferral_reason(
-            now=datetime.now(timezone.utc),
+            now=now,
             log_start=log_start,
             last_fetch=last_fetch,
             playlist_building=await queries.playlist_build_in_progress(conn),
@@ -227,17 +278,17 @@ async def repack_layout() -> int:
     settings = get_settings()
     work_dir = Path(settings.work_dir)
     log_path = Path(settings.blob_access_log)
-    if not log_path.is_file():
+    now = datetime.now(timezone.utc)
+    log_start, _ = edge_log_window(log_path, "", now=now)
+    if log_start is None:
         typer.echo(
             f"cannot read the edge log at {log_path}, so there is no way to tell "
             "which videos are being watched; nothing was changed",
             err=True,
         )
         return 1
-    log_start, _ = edge_log_window(log_path, "")
-    now = datetime.now(timezone.utc)
-    if log_start is None or now - log_start < QUIET_FOR:
-        ready_at = (log_start or now) + QUIET_FOR
+    if now - log_start < QUIET_FOR:
+        ready_at = log_start + QUIET_FOR
         typer.echo(
             "the edge log is too recent to tell which videos are being watched; "
             f"run this again after {ready_at:%H:%M} UTC. Nothing was changed",
