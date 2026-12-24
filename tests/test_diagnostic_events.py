@@ -13,7 +13,7 @@ from orchestrator.diagnostic_events import LogImportOperation, Operation
 
 @pytest.fixture
 def importer(db_conn):
-    """Exercise the same connection-level entry points Phase 9 will call."""
+    """Exercise recurrence through the log import entry points."""
     source_id = uuid4()
     start = datetime.now(timezone.utc)
 
