@@ -74,6 +74,7 @@ class _FakeClient:
     def __init__(self, heartbeat_responses: list | None = None):
         self.done_calls = []
         self.failed_calls = []
+        self.failure_contexts = []
         self.cancelled_calls = []
         self.heartbeat_calls = []
         self.heartbeat_count_at_done = None
@@ -92,8 +93,9 @@ class _FakeClient:
         self.done_calls.append(kwargs)
         self.heartbeat_count_at_done = len(self.heartbeat_calls)
 
-    async def failed(self, job_id, *, attempt, reason_key):
+    async def failed(self, job_id, *, attempt, reason_key, failure_context=None):
         self.failed_calls.append(reason_key)
+        self.failure_contexts.append(failure_context)
 
     async def cancelled(self, job_id, **kwargs):
         self.cancelled_calls.append(kwargs)
@@ -210,6 +212,8 @@ def _run_one_job(
 
     async def fake_run(cmd, *, should_cancel=lambda: False, on_progress=None, **kwargs):
         commands.append(cmd)
+        if isinstance(run_result, Exception):
+            raise run_result
         client.captured_on_progress = on_progress
         # A stub output file so the production code's own size stat
         # (`destination.stat().st_size`) has something to read -- no real
@@ -906,3 +910,16 @@ def test_explicit_multichannel_aac_rejects_a_noncanonical_result(monkeypatch, tm
     assert cmd and "aformat=channel_layouts=5.1" in cmd
     assert not uploads
     assert client.failed_calls == ["failed.reason.unknown"]
+
+
+def test_conversion_keeps_bounded_ffmpeg_context_when_reporting_failure(monkeypatch, tmp_path):
+    from mytube_media.runner import FfmpegFailed, FfmpegStage, FfmpegStderrCapture
+
+    stderr = FfmpegStderrCapture()
+    stderr.feed(b"input header\n" + b"x" * (20 * 1024) + b"\nencoder out of memory\n")
+    context = stderr.context(["ffmpeg", "-i", "test.mkv"], FfmpegStage.CONVERSION)
+    failure = FfmpegFailed(stderr.last_lines(1), context=context)
+    _, client = _run_one_job(monkeypatch, tmp_path, _job(), run_result=failure)
+
+    assert client.failed_calls == ["failed.reason.gpu_out_of_memory"]
+    assert client.failure_contexts == [context]

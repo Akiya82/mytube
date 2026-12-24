@@ -22,16 +22,18 @@ import asyncio
 import logging
 import secrets
 import uuid
-from typing import Literal
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from fastapi.routing import APIRoute
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
+from mytube_media.runner import FfmpegFailureContext, FfmpegStage
 from orchestrator.config import get_settings
 from orchestrator.db import queries
+from orchestrator.error_reports import ErrorStage
 from orchestrator.storage import delete_object, invalidate_usage_cache
 
 logger = logging.getLogger(__name__)
@@ -211,10 +213,41 @@ class DoneBody(_WorkerRequest):
     realtime_factor: float = Field(gt=0, le=1_000, allow_inf_nan=False)
 
 
+class WorkerFailureContextBody(BaseModel):
+    stage: Literal[FfmpegStage.CONVERSION]
+    argv: list[Annotated[str, Field(strict=True, max_length=16 * 1024 - 1)]] = Field(
+        max_length=16 * 1024
+    )
+    stderr_head: str = Field(max_length=8 * 1024, strict=True)
+    stderr_tail: str = Field(max_length=8 * 1024, strict=True)
+    stderr_omitted: bool = Field(strict=True)
+    argv_omitted: bool = Field(strict=True)
+
+    @model_validator(mode="after")
+    def _check_encoded_size(self):
+        try:
+            argv_bytes = sum(len(arg.encode("utf-8")) + 1 for arg in self.argv)
+            edge_bytes = max(
+                len(self.stderr_head.encode("utf-8")), len(self.stderr_tail.encode("utf-8"))
+            )
+        except UnicodeEncodeError:
+            raise ValueError("FFmpeg context must contain valid Unicode") from None
+        if argv_bytes > 16 * 1024 or edge_bytes > 8 * 1024:
+            raise ValueError("FFmpeg context exceeds its byte budget")
+        return self
+
+    def as_capture(self) -> FfmpegFailureContext:
+        return FfmpegFailureContext(
+            self.stage, tuple(self.argv), self.stderr_head, self.stderr_tail,
+            self.stderr_omitted, self.argv_omitted,
+        )
+
+
 class FailedBody(_WorkerRequest):
     attempt: int = Field(ge=1)
     reason_key: str
     detail: str | None = Field(default=None, max_length=4096, strict=True)
+    failure_context: WorkerFailureContextBody | None = None
 
 
 class CancelledBody(_WorkerRequest):
@@ -548,11 +581,9 @@ async def failed_route(job_id: uuid.UUID, request: Request, body: FailedBody):
     all, so a converter's own text can never reach the sentence an
     operator reads.
 
-    Shares `done_route`'s own shape: the terminal write and the
-    title's own flip to failed run inside one transaction, and a raised
-    exception answers a server error rather than a conflict -- the same
-    reasoning, since this route answered a conflict for a write that had
-    actually happened just as often as the success route did.
+    The terminal transition, catalog state and safe incident share a
+    transaction. Legacy free-form detail is accepted on the wire and
+    discarded. Only structured context goes through the report sanitizer.
     """
     mismatch = _protocol_mismatch(body.protocol)
     if mismatch is not None:
@@ -568,7 +599,6 @@ async def failed_route(job_id: uuid.UUID, request: Request, body: FailedBody):
     try:
         async with pool.acquire() as conn:
             async with conn.transaction():
-                job_row = await queries.job_by_id(conn, job_id)
                 wrote = await queries.finish_job(
                     conn,
                     job_id,
@@ -578,21 +608,29 @@ async def failed_route(job_id: uuid.UUID, request: Request, body: FailedBody):
                     reason_key=body.reason_key,
                 )
                 if wrote:
-                    # Same placement and reasoning as done_route's own
-                    # call above.
+                    job_row = await queries.job_by_id(conn, job_id)
+                    lease_owner = job_row["worker_name"]
+                    if job_row["title_id"] is not None:
+                        await queries.mark_edition_failed(
+                            conn, job_row["edition_id"], body.reason_key
+                        )
+                        await queries.sync_title_status(
+                            conn, job_row["title_id"], reason_key=body.reason_key
+                        )
+                    capture = body.failure_context.as_capture() if body.failure_context else None
+                    await queries.record_job_failure(
+                        conn,
+                        job_id,
+                        attempt=body.attempt,
+                        reason_key=body.reason_key,
+                        stage=ErrorStage.CONVERSION if capture is not None else ErrorStage.WORKER,
+                        edition_id=job_row["edition_id"],
+                        source_basename=job_row["source_path"],
+                        converter_alias=get_settings().converter_report_aliases.get(lease_owner),
+                        ffmpeg=capture,
+                    )
                     await queries.record_worker_seen(
-                        conn, worker_name=body.worker, status="idle"
-                    )
-                if wrote and job_row is not None and job_row["title_id"] is not None:
-                    # The edition this job would have produced is
-                    # what actually fails; the title's own aggregate
-                    # status is recomputed from the whole season, exactly
-                    # as the done path recomputes it on success.
-                    await queries.mark_edition_failed(
-                        conn, job_row["edition_id"], body.reason_key
-                    )
-                    await queries.sync_title_status(
-                        conn, job_row["title_id"], reason_key=body.reason_key
+                        conn, worker_name=lease_owner, status="idle"
                     )
     except Exception:
         logger.exception("failed: could not finish job %s", job_id)

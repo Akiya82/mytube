@@ -8,12 +8,17 @@ acquired from a pool) as its first argument -- pool lifecycle is
 
 import json
 import re
+from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 
 import asyncpg
 
+from orchestrator.db import error_journal
+from orchestrator.error_reports import ErrorStage, build_report
+
 if TYPE_CHECKING:
     import uuid
+    from mytube_media.runner import FfmpegFailureContext
 
 
 async def resolve_slug(conn: asyncpg.Connection, slug: str) -> asyncpg.Record | None:
@@ -3990,6 +3995,38 @@ async def finish_job(
         realtime_factor,
     )
     return row is not None
+
+
+async def record_job_failure(
+    conn: asyncpg.Connection,
+    job_id,
+    *,
+    attempt: int,
+    reason_key: str,
+    stage: ErrorStage,
+    edition_id: "uuid.UUID | None" = None,
+    playlist_id: "uuid.UUID | None" = None,
+    converter_alias: str | None = None,
+    source_basename: str | None = None,
+    ffmpeg: "FfmpegFailureContext | None" = None,
+) -> None:
+    """Journal an accepted job failure inside its caller's transaction."""
+    report = build_report(
+        reason_key=reason_key,
+        stage=stage,
+        occurred_at=datetime.now(timezone.utc),
+        attempt=attempt,
+        converter_alias=converter_alias,
+        source_basename=source_basename,
+        ffmpeg=ffmpeg,
+    )
+    await error_journal.record_terminal(
+        conn,
+        event_id=f"job:{job_id}:{attempt}",
+        edition_id=edition_id,
+        playlist_id=playlist_id,
+        report=report,
+    )
 
 
 async def request_job_cancel(conn: asyncpg.Connection, job_id) -> asyncpg.Record | None:

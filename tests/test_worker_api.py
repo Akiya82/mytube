@@ -68,6 +68,9 @@ class _DummyConn:
         """
         return "INSERT 0 1"
 
+    async def fetchval(self, *args, **kwargs):
+        return STUB_JOB_ID
+
 
 class _DummyAcquireCtx:
     async def __aenter__(self):
@@ -788,7 +791,7 @@ def _accepted_job_row(title_id=None):
 
 
 async def _fake_job_by_id(conn, job_id):
-    return _accepted_job_row()
+    return {**_accepted_job_row(), "worker_name": "ml-server", "source_path": None}
 
 
 async def test_a_successful_done_report_clears_the_cached_storage_listing(
@@ -1690,3 +1693,35 @@ async def test_invalid_failed_detail_is_rejected_without_reflecting_input(
         )
     assert response.status_code == 422
     assert "private-diagnostic" not in response.text
+
+
+@pytest.mark.parametrize(
+    "oversized",
+    [
+        {"stderr_head": "界" * 2800},
+        {"argv": ["界" * 3000, "界" * 3000]},
+    ],
+)
+async def test_failure_context_has_separate_utf8_budgets(client, oversized):
+    async with client:
+        response = await client.post(
+            f"/worker/jobs/{STUB_JOB_ID}/failed",
+            json={
+                "protocol": WORKER_PROTOCOL_VERSION,
+                "worker": "ml-server",
+                "attempt": 1,
+                "reason_key": "failed.reason.unknown",
+                "failure_context": {
+                    "stage": "conversion",
+                    "argv": ["ffmpeg"],
+                    "stderr_head": "",
+                    "stderr_tail": "",
+                    "stderr_omitted": False,
+                    "argv_omitted": False,
+                    **oversized,
+                },
+            },
+            headers={"Authorization": f"Bearer {WORKER_TOKEN}"},
+        )
+    assert response.status_code == 422
+    assert "界" not in response.text

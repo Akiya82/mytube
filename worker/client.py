@@ -22,13 +22,14 @@ Nothing here ever logs the credential or the authorization header.
 """
 
 import asyncio
+from typing import TYPE_CHECKING
 
 import httpx
 
-# Raised to 3 alongside the service's own constant in the same change: the
-# claim response widened to carry `external_audio_path`, which
-# this converter now reads. See `orchestrator/web/routes_worker.py`'s own
-# copy of this constant for why the two images cannot be rolled apart.
+if TYPE_CHECKING:
+    from mytube_media.runner import FfmpegFailureContext
+
+# Earlier protocol-4 APIs accept and ignore unknown failure-report fields.
 WORKER_PROTOCOL_VERSION = 4
 
 # How long the heartbeat and the final report keep retrying. No existing
@@ -270,7 +271,13 @@ class WorkerClient:
         )
 
     async def failed(
-        self, job_id, *, attempt: int, reason_key: str, detail: str | None = None
+        self,
+        job_id,
+        *,
+        attempt: int,
+        reason_key: str,
+        detail: str | None = None,
+        failure_context: "FfmpegFailureContext | None" = None,
     ) -> None:
         """A conversion the converter gave up on. `reason_key` must be
         one of the service's own allowed catalog keys
@@ -280,6 +287,18 @@ class WorkerClient:
         body = self._body(attempt=attempt, reason_key=reason_key)
         if detail is not None:
             body["detail"] = detail
+        if failure_context is not None:
+            body["failure_context"] = {
+                "stage": failure_context.stage,
+                "argv": [
+                    arg.encode("utf-8", errors="replace").decode("utf-8")
+                    for arg in failure_context.argv
+                ],
+                "stderr_head": failure_context.stderr_head,
+                "stderr_tail": failure_context.stderr_tail,
+                "stderr_omitted": failure_context.stderr_omitted,
+                "argv_omitted": failure_context.argv_omitted,
+            }
         await self._post_and_decide(f"/jobs/{job_id}/failed", body)
 
     async def cancelled(self, job_id, *, attempt: int) -> None:

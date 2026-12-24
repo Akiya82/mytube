@@ -385,6 +385,41 @@ def test_the_client_and_the_service_declare_the_same_protocol_version():
     assert client_version == service_version
 
 
+async def test_structured_failure_report_is_accepted_by_the_former_protocol_four_shape():
+    from mytube_media.runner import FfmpegFailureContext, FfmpegStage
+    from pydantic import BaseModel, Field
+
+    # The pre-08-06 API parameters from routes_worker.FailedBody and
+    # _WorkerRequest inherited BaseModel's default extra-field handling.
+    class FormerFailedBody(BaseModel):
+        protocol: int
+        worker: str
+        attempt: int = Field(ge=1)
+        reason_key: str
+        detail: str | None = Field(default=None, max_length=4096, strict=True)
+
+    def handler(request):
+        payload = json.loads(request.content)
+        old = FormerFailedBody.model_validate(payload)
+        assert old.protocol == 4
+        assert old.detail == "old detail"
+        assert "failure_context" not in old.model_dump()
+        assert payload["failure_context"]["argv"] == ["ffmpeg", "clip-?.mkv"]
+        return httpx.Response(204)
+
+    client = _client(handler)
+    try:
+        await client.failed(
+            STUB_JOB_ID, attempt=1, reason_key="failed.reason.unknown", detail="old detail",
+            failure_context=FfmpegFailureContext(
+                FfmpegStage.CONVERSION, ("ffmpeg", "clip-\udc80.mkv"),
+                "header", "tail", False, False,
+            ),
+        )
+    finally:
+        await client.aclose()
+
+
 async def test_every_route_lives_under_the_service_s_worker_prefix():
     """The service mounts its worker-facing routes under one prefix and the
     address the converter is configured with is the service's own root, so

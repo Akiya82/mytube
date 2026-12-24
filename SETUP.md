@@ -76,6 +76,7 @@ marked "must be generated".
 | `MYTUBE_STORAGE_QUOTA_BYTES` | Configured storage quota in bytes, `0` means no quota enforced — used only for the interface's usage figure | `0` | Optional |
 | `MYTUBE_WORKER_TOKEN` | The conversion worker's only credential — opens the `/worker/` prefix behind a constant-time comparison. Both this service and the converter must be given the same value | — | **Required — the interface container refuses to start without it.** Generate with `python3 -c "import secrets; print(secrets.token_urlsafe(32))"` |
 | `MYTUBE_CONVERTER_OFFLINE_SECONDS` | Seconds with no converter check-in before a queued conversion shows "waiting for a converter" instead of plain "queued" | `60` | Optional |
+| `MYTUBE_CONVERTER_REPORT_ALIASES` | JSON map from exact worker names to the public labels printed in error reports | `{}` | Optional, API container only |
 | `MYTUBE_TRANSCODE_BITRATE_CEILING_BPS` | Advisory bitrate above which a compatible source earns a recommendation to convert. Gates nothing | `9000000` | Optional |
 | `MYTUBE_TRANSCODE_TARGET_BITRATE_BPS` | Output bitrate ceiling for a full-height (1080p) transcode | `6000000` | Optional |
 | `MYTUBE_TRANSCODE_ESTIMATE_REALTIME_FACTOR` | Fallback speed estimate for the pre-start time estimate, before any transcode has finished | `4.0` | Optional |
@@ -321,6 +322,13 @@ machine.
 | `MYTUBE_WORKER_MAX_OUTPUT_WIDTH` | The encoder's output width ceiling | Optional |
 | `MYTUBE_SHARE_HOST_PATH` | Where the source share is mounted on this host, bind-mounted read-only into the container | Required |
 | `MYTUBE_WORKER_SCRATCH_PATH` | A scratch directory with room for a large file plus its own rewrite pass | Required |
+
+To name a converter in error reports, set a stable `MYTUBE_WORKER_NAME` on that
+worker and add its exact value as a key in the API container's
+`MYTUBE_CONVERTER_REPORT_ALIASES`, for example `{"worker-a":"gpu-1"}`. Each
+public label is 1–32 ASCII letters, digits or hyphens and starts and ends with a
+letter or digit. The API resolves the label from the worker that held the
+accepted job attempt. Unmapped workers appear without a converter name.
 
 **The scratch directory must be owned by uid `10001`, the fixed non-root user
 the converter image runs as.** A bind mount the container tool creates for a

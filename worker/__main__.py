@@ -756,7 +756,13 @@ async def _process_job(
         else:
             reason_key = _reason_key_for(exc)
             try:
-                await client.failed(job_id, attempt=attempt, reason_key=reason_key)
+                if isinstance(exc, FfmpegFailed) and exc.context is not None:
+                    await client.failed(
+                        job_id, attempt=attempt, reason_key=reason_key,
+                        failure_context=exc.context,
+                    )
+                else:
+                    await client.failed(job_id, attempt=attempt, reason_key=reason_key)
             except ReportRejected:
                 logger.info(
                     "job %s: failure report refused (already superseded)", job_id
