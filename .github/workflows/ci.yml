@@ -38,6 +38,17 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - name: Install the project
         run: pip install -e ".[api,worker,dev]"
+      - name: Wait for the Docker daemon
+        run: |
+          for attempt in 1 2 3; do
+            if timeout 15s docker version --format '{{.Server.Version}}'; then
+              exit 0
+            fi
+            if [ "$attempt" -lt 3 ]; then
+              sleep 2
+            fi
+          done
+          exit 1
       - name: Run the suite
         env:
           MYTUBE_REQUIRE_INTEGRATION: "1"
