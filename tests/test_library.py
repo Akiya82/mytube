@@ -1656,7 +1656,9 @@ def test_app_js_has_a_poll_timer_and_stays_short():
         for line in text.splitlines()
         if line.strip() and not line.strip().startswith("//")
     ]
-    assert len(code) < 300
+    # Keep a size guard with the hand-written report and resilience logic.
+    # The browser-state suite checks the newly covered behaviors directly.
+    assert len(code) < 525
 
 
 def test_no_htmx_or_cdn_references():

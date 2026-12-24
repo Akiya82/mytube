@@ -1,21 +1,9 @@
 // Hand-written browser behaviour -- no HTMX, no client framework.
 // Delegated listeners so elements added by a server-rendered fragment swap
 // work without re-binding anything.
-//
-// Copy-to-clipboard: reads the address from data-copy-text on the clicked
-// element, writes it to the clipboard, swaps the button label to the
-// "copied" text for two seconds.
-//
-// navigator.clipboard exists only in a secure context, and the interface
-// is reached over the operator's own TLS from here on -- but a secure
-// context is not guaranteed regardless (a self-signed cert an operator's
-// browser has not trusted yet, for one), so the fallback stays: it costs
-// nothing, and reading .writeText off an undefined clipboard throws, so
-// this screen's headline control would do nothing at all with no message
-// if it were removed. Two fallbacks behind it: a hidden
-// textarea with the legacy copy command, then a prompt holding the address
-// so the operator can at least select it by hand.
+
 function copyTextToClipboard(text) {
+  const previous = document.activeElement;
   const area = document.createElement("textarea");
   area.value = text;
   area.setAttribute("readonly", "");
@@ -31,32 +19,83 @@ function copyTextToClipboard(text) {
     copied = false;
   }
   area.remove();
-  if (!copied) window.prompt("", text);
+  previous?.focus({ preventScroll: true });
   return copied;
 }
 
-document.addEventListener("click", (event) => {
-  const button = event.target.closest("[data-copy-text]");
-  if (!button) return;
+const copyAttempts = new WeakMap();
 
+async function copyFromButton(button) {
+  const attempt = {};
+  const previous = copyAttempts.get(button);
+  const original = previous?.original || Array.from(button.childNodes);
+  copyAttempts.set(button, { attempt, original });
   const text = button.getAttribute("data-copy-text");
   const doneLabel = button.getAttribute("data-copy-done-label") || button.textContent;
-  const originalLabel = button.textContent;
+  const report = button.closest("[data-error-scope]");
+  const feedback = report?.querySelector("[data-copy-feedback]");
+  const manual = report?.querySelector("[data-copy-manual]");
+  const current = () => button.isConnected && copyAttempts.get(button)?.attempt === attempt;
 
-  const written = navigator.clipboard
-    ? navigator.clipboard.writeText(text).then(
-        () => true,
-        () => copyTextToClipboard(text)
-      )
-    : Promise.resolve(copyTextToClipboard(text));
+  let copied = false;
+  if (window.isSecureContext && typeof navigator.clipboard?.writeText === "function") {
+    try {
+      await navigator.clipboard.writeText(text);
+      copied = true;
+    } catch (error) {
+      if (current()) copied = copyTextToClipboard(text);
+    }
+  } else {
+    // Keep the HTTP copy command inside the original activation.
+    copied = copyTextToClipboard(text);
+  }
+  if (!current()) return;
+  if (copied && document.activeElement === document.body) button.focus({ preventScroll: true });
 
-  written.then((ok) => {
-    if (!ok) return;
+  if (feedback && manual) {
+    manual.hidden = copied;
+    if (copied) {
+      feedback.textContent = doneLabel;
+    } else {
+      feedback.textContent = feedback.dataset.copyFailedLabel;
+      manual.value = text;
+      manual.focus({ preventScroll: true });
+      manual.select();
+    }
+  } else if (copied) {
     button.textContent = doneLabel;
     setTimeout(() => {
-      button.textContent = originalLabel;
+      if (!current()) return;
+      button.replaceChildren(...original);
+      copyAttempts.delete(button);
     }, 2000);
-  });
+  } else {
+    button.replaceChildren(...original);
+    window.prompt("", text);
+  }
+}
+
+function setReportOpen(report, open) {
+  const button = report.querySelector("[data-error-toggle]");
+  const body = report.querySelector(".error-report__text");
+  if (!button || !body) return;
+  button.setAttribute("aria-expanded", String(open));
+  body.hidden = !open;
+}
+
+function reportIsOpen(report) {
+  return report?.querySelector("[data-error-toggle]")?.getAttribute("aria-expanded") === "true";
+}
+
+document.addEventListener("click", (event) => {
+  const toggle = event.target.closest("[data-error-toggle]");
+  if (toggle) {
+    const report = toggle.closest("[data-error-scope]");
+    if (report) setReportOpen(report, !reportIsOpen(report));
+    return;
+  }
+  const button = event.target.closest("[data-copy-text]");
+  if (button && !button.disabled) void copyFromButton(button);
 });
 
 // A disclosure's open state and a focused control's identity both key off
@@ -70,9 +109,12 @@ document.addEventListener("click", (event) => {
 // class, which is enough while an episode row offers only those two.
 function _controlKey(el) {
   if (!el) return null;
+  const report = el.closest("[data-error-scope]");
   const scope = el.closest("[data-edition-id]") || el.closest("[data-episode-id]");
-  const id = scope?.dataset.editionId || scope?.dataset.episodeId || "";
-  return `${id}::${el.getAttribute("data-control") || el.getAttribute("name") || el.className}`;
+  const id = report?.dataset.errorScope || scope?.dataset.editionId || scope?.dataset.episodeId || "";
+  const control = el.getAttribute("data-control") || el.getAttribute("name") ||
+    el.closest("form")?.getAttribute("action") || el.getAttribute("href") || el.localName;
+  return `${id}::${control}`;
 }
 
 // Copies every details[data-episode-id]'s own open state from the row
@@ -95,50 +137,198 @@ function _syncEpisodeState(oldRow, freshRow) {
 // after row.replaceWith(fresh), never before it.
 function _restoreFocus(freshRow, key) {
   if (!key) return;
-  for (const el of freshRow.querySelectorAll("[data-episode-id], [data-episode-id] *")) {
-    if (_controlKey(el) === key) return el.focus();
+  for (const el of freshRow.querySelectorAll("button, a[href], input, select, summary, textarea, [tabindex]")) {
+    if (_controlKey(el) === key && !el.disabled && !el.closest("[hidden]")) {
+      return el.focus({ preventScroll: true });
+    }
   }
 }
 
-// Preparing-row poll: every 4 seconds, fetch a row's own fragment
-// address and replace only that row's element -- never the page, so
-// scroll position and focus elsewhere survive. Stops once the returned
-// row is no longer "preparing". The address comes off the row's own
-// data-row-url attribute rather than being built from a title id here --
-// a video row and a playlist row have two different address shapes, and
-// the row itself is the only thing that knows which one it is.
-function pollLibraryRow(row) {
-  const url = row.getAttribute("data-row-url");
-  fetch(url)
-    .then((res) => {
-      // Fact: a dead session met the gate, fetch followed its 302 to
-      // /login, and res.ok is true for a login page, not a row -- reload
-      // and stop, touching neither this row nor the poll timer.
-      if (res.redirected) return window.location.reload();
-      // Fact: a plain 404, or a 200 with an empty body -- the row was
-      // dismissed or purged elsewhere.
-      if (!res.ok) return row.remove();
-      return res.text().then((html) => {
-        const template = document.createElement("template");
-        template.innerHTML = html.trim();
-        const fresh = template.content.firstElementChild;
-        if (!fresh) return row.remove();
-        const focusKey = _syncEpisodeState(row, fresh);
-        row.replaceWith(fresh);
-        _restoreFocus(fresh, focusKey);
-        if (fresh.getAttribute("data-row-status") === "preparing") {
-          setTimeout(() => pollLibraryRow(fresh), 4000);
-        }
-      });
-    })
-    // One dropped request must not silently end the poll -- the row would
-    // sit on "Working..." until a manual reload.
-    .catch(() => setTimeout(() => pollLibraryRow(row), 4000));
+function rowReports(row) {
+  return new Map(
+    Array.from(row.querySelectorAll("[data-error-scope]"), (report) => [report.dataset.errorScope, report])
+  );
 }
 
-document
-  .querySelectorAll('.library-row[data-row-status="preparing"]')
-  .forEach((row) => setTimeout(() => pollLibraryRow(row), 4000));
+function syncReportState(oldRow, freshRow) {
+  const previous = rowReports(oldRow);
+  for (const [scope, report] of rowReports(freshRow)) {
+    const old = previous.get(scope);
+    if (old?.dataset.errorIncident !== report.dataset.errorIncident) continue;
+    setReportOpen(report, reportIsOpen(old));
+    const oldManual = old.querySelector("[data-copy-manual]");
+    const manual = report.querySelector("[data-copy-manual]");
+    if (oldManual && !oldManual.hidden && manual) {
+      manual.hidden = false;
+      manual.value = report.querySelector('[data-control="copy-report"]').getAttribute("data-copy-text");
+    }
+    const oldFeedback = old.querySelector("[data-copy-feedback]");
+    const feedback = report.querySelector("[data-copy-feedback]");
+    if (oldFeedback && feedback) feedback.textContent = oldFeedback.textContent;
+  }
+}
+
+const retryStorageKey = "mytube.libraryRetry";
+const retryLifetime = 24 * 60 * 60 * 1000;
+
+function loadRetryIntents() {
+  try {
+    const entries = JSON.parse(window.sessionStorage.getItem(retryStorageKey) || "[]");
+    return new Map(entries.filter(([, entry]) => Date.now() - entry.started < retryLifetime));
+  } catch (error) {
+    return new Map();
+  }
+}
+
+const retryIntents = loadRetryIntents();
+
+function saveRetryIntents() {
+  try {
+    window.sessionStorage.setItem(retryStorageKey, JSON.stringify(Array.from(retryIntents)));
+  } catch (error) {
+    // Some browsers disable session storage. Same-page refresh still works.
+  }
+}
+
+function rememberLibraryRetry(row, scope) {
+  if (!row) return;
+  const previous = rowReports(row).get(scope);
+  const target = previous?.closest("[data-error-target]");
+  retryIntents.delete(scope);
+  if (target && reportIsOpen(previous)) {
+    retryIntents.set(scope, {
+      incident: previous.dataset.errorIncident,
+      editionId: target.dataset.errorEdition,
+      started: Date.now(),
+    });
+    if (retryIntents.size > 64) retryIntents.delete(retryIntents.keys().next().value);
+  }
+  saveRetryIntents();
+}
+
+function applyRetryIntents(row) {
+  if (!retryIntents.size) return;
+  const reports = rowReports(row);
+  let changed = false;
+  for (const target of [row, ...row.querySelectorAll("[data-error-target]")]) {
+    const scope = target.dataset.errorTarget;
+    const intent = retryIntents.get(scope);
+    if (!intent) continue;
+    const report = reports.get(scope);
+    const sameEdition = intent.editionId === target.dataset.errorEdition;
+    const expired = Date.now() - intent.started >= retryLifetime;
+    if (expired || !sameEdition || report || (!target.dataset.errorLiveJob && !target.dataset.jobStage)) {
+      if (report && !expired && sameEdition &&
+          report.dataset.errorIncident !== intent.incident &&
+          (!intent.jobId || !report.dataset.errorJob || report.dataset.errorJob === intent.jobId)) {
+        setReportOpen(report, true);
+      }
+      retryIntents.delete(scope);
+      changed = true;
+    } else if (!intent.jobId && target.dataset.errorLiveJob) {
+      intent.jobId = target.dataset.errorLiveJob;
+      changed = true;
+    }
+  }
+  if (changed) saveRetryIntents();
+}
+
+const libraryPolls = new Map();
+const libraryRowStatuses = new Set(["active", "preparing", "failed", "pending_delete"]);
+
+function scheduleLibraryPoll(state) {
+  if (state.timer !== null || state.inFlight) return;
+  state.timer = setTimeout(() => {
+    state.timer = null;
+    void pollLibraryRow(state.row);
+  }, 4000);
+}
+
+function watchLibraryRow(row) {
+  applyRetryIntents(row);
+  if (row.dataset.rowStatus !== "preparing") return;
+  const id = row.dataset.libraryRowId;
+  const previous = libraryPolls.get(id);
+  if (previous?.row === row) return;
+  if (previous) clearTimeout(previous.timer);
+  const state = { row, timer: null, inFlight: false, failures: 0 };
+  libraryPolls.set(id, state);
+  scheduleLibraryPoll(state);
+}
+
+function readLibraryFragment(row, html) {
+  const template = document.createElement("template");
+  template.innerHTML = html.trim();
+  const fresh = template.content.firstElementChild;
+  const extraText = Array.from(template.content.childNodes)
+    .some((node) => node.nodeType === 3 && node.textContent.trim());
+  if (extraText || template.content.children.length !== 1 || fresh.localName !== row.localName ||
+      fresh.dataset.libraryRowId !== row.dataset.libraryRowId ||
+      fresh.dataset.rowUrl !== row.dataset.rowUrl || !libraryRowStatuses.has(fresh.dataset.rowStatus)) return null;
+  return fresh;
+}
+
+async function pollLibraryRow(row) {
+  const id = row.dataset.libraryRowId;
+  const state = libraryPolls.get(id);
+  const current = () => libraryPolls.get(id) === state && state.row === row && row.isConnected;
+  if (!state || state.row !== row || state.inFlight) return;
+  if (!current()) {
+    libraryPolls.delete(id);
+    return;
+  }
+  clearTimeout(state.timer);
+  state.timer = null;
+  state.inFlight = true;
+
+  try {
+    const res = await fetch(row.dataset.rowUrl);
+    if (!current()) return;
+    if (res.redirected) {
+      const target = new URL(res.url, window.location.href);
+      if (target.origin === window.location.origin && ["/login", "/setup"].includes(target.pathname)) {
+        libraryPolls.delete(id);
+        window.location.reload();
+        return;
+      }
+      throw new Error("Unexpected Library redirect");
+    }
+    const html = await res.text();
+    if (!current()) return;
+    if (res.status === 404 && !html.trim()) {
+      libraryPolls.delete(id);
+      row.remove();
+      return;
+    }
+    const fresh = res.ok && res.headers.get("content-type")?.startsWith("text/html")
+      ? readLibraryFragment(row, html) : null;
+    if (!fresh) throw new Error("Unexpected Library fragment");
+
+    const focusKey = _syncEpisodeState(row, fresh);
+    syncReportState(row, fresh);
+    applyRetryIntents(fresh);
+    row.replaceWith(fresh);
+    _restoreFocus(fresh, focusKey);
+    state.row = fresh;
+    state.failures = 0;
+    if (fresh.dataset.rowStatus === "pending_delete") tickCountdown(fresh);
+  } catch (error) {
+    if (!current()) return;
+    state.failures += 1;
+    if (state.failures === 3) {
+      const warning = row.querySelector("[data-row-refresh-warning]");
+      if (warning) warning.textContent = warning.dataset.warningText;
+    }
+  } finally {
+    state.inFlight = false;
+    if (libraryPolls.get(id) === state) {
+      if (state.row.isConnected && state.row.dataset.rowStatus === "preparing") scheduleLibraryPoll(state);
+      else libraryPolls.delete(id);
+    }
+  }
+}
+
+document.querySelectorAll("[data-library-row-id][data-row-url]").forEach(watchLibraryRow);
 
 // Delete/undo/purge confirmation: a native confirm() dialog, the
 // deliberately minimal mechanism -- keyboard- and screen-reader-operable
@@ -156,6 +346,11 @@ document
 document.addEventListener("submit", (event) => {
   const message = event.target.getAttribute("data-confirm");
   if (message && !confirm(message)) return event.preventDefault();
+  if (!event.defaultPrevented && event.target.dataset.errorRetry) {
+    rememberLibraryRetry(
+      event.target.closest("[data-library-row-id]"), event.target.dataset.errorRetry
+    );
+  }
   if (event.target.hasAttribute("data-submit-once"))
     event.target.querySelector('[type="submit"]').disabled = true;
   // The folder button's own disable-and-relabel:
