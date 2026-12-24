@@ -311,5 +311,8 @@
   "journal.last_failure": "Последний сбой",
   "journal.empty_heading": "Ошибок пока нет",
   "journal.empty_body": "Здесь появятся ошибки заданий и фоновых задач.",
-  "journal.read_failed": "Не удалось отметить ошибку прочитанной. Попробуйте ещё раз."
+  "journal.read_failed": "Не удалось отметить ошибку прочитанной. Попробуйте ещё раз.",
+  "interface_error.heading": "Не удалось открыть страницу",
+  "interface_error.library": "Открыть Библиотеку",
+  "interface_error.identifier": "Идентификатор ошибки {id}"
 }

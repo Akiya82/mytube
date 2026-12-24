@@ -10,12 +10,9 @@ third, in the same shape and entirely independent of the addition
 consumer's own loop -- see
 orchestrator.media.playlist_queue.run_playlist_consumer.
 
-Two pieces of middleware run here, in this order:
-`auth.auth_gate`, registered last and therefore outermost, closes the
-interface by default; `reject_cross_origin_writes`, registered first and
-therefore innermost, refuses a same-site-cookie-bearing mutating request
-whose `Origin` names a different site. Both carry their own docstrings
-with the threat model and the reasons for what they do not attempt.
+The interface error boundary surrounds the auth gate so an error in the
+gate itself can produce a generic response. The auth gate closes the
+interface by default, ahead of the same-site check for writes.
 """
 
 import asyncio
@@ -39,6 +36,7 @@ from orchestrator.media.playlist_queue import run_playlist_consumer
 from orchestrator.media.queue import run_add_consumer
 from orchestrator.reaper import run_reaper
 from orchestrator.resolve import router as resolve_router
+from orchestrator.web.error_boundary import interface_error_boundary
 from orchestrator.web.routes_auth import router as auth_router
 from orchestrator.web.routes_error_journal import router as error_journal_router
 from orchestrator.web.routes_episodes import router as episodes_router
@@ -239,11 +237,10 @@ async def reject_cross_origin_writes(request, call_next):
     return await call_next(request)
 
 
-# auth_gate must be registered last so it is outermost: Starlette inserts
-# each newly added @app.middleware("http") at the front of the stack, so
-# the last one registered runs first and last. See auth.auth_gate's
-# own docstring for the full ordering rationale.
+# The auth gate stays outside the cross-origin check. The error boundary
+# only handles uncaught exceptions and trusts the gate's validated marker.
 app.middleware("http")(auth.auth_gate)
+app.middleware("http")(interface_error_boundary)
 
 app.include_router(resolve_router)
 app.include_router(share_router)

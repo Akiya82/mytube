@@ -402,10 +402,9 @@ async def auth_gate(request, call_next):
     """Deny by default: everything requires a session except
     HOST_EXEMPT_PREFIXES, PUBLIC_PATHS and PUBLIC_PREFIXES.
 
-    Registered in `orchestrator.main` as the **outermost** piece of
-    middleware -- Starlette inserts each newly added middleware at the
-    front of the stack, so the last one registered runs first
-    (`test_the_session_gate_runs_outside_the_cross_origin_middleware`).
+    Runs ahead of the cross-origin write check. The interface error
+    boundary wraps this gate and reads the marker set by successful
+    session validation.
     Steps run in this order and no other:
 
     1. A delivery path (`HOST_EXEMPT_PREFIXES`) reaches its route

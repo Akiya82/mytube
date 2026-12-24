@@ -311,5 +311,8 @@
   "journal.last_failure": "Last failure",
   "journal.empty_heading": "No errors recorded",
   "journal.empty_body": "Job and background task failures will appear here.",
-  "journal.read_failed": "Could not mark this error as read. Try again."
+  "journal.read_failed": "Could not mark this error as read. Try again.",
+  "interface_error.heading": "Could not load the page",
+  "interface_error.library": "Open Library",
+  "interface_error.identifier": "Error ID {id}"
 }

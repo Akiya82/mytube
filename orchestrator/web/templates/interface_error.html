@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% from "partials/error_report.html" import error_report %}
+
+{% block title %}{{ t("interface_error.heading") }}{% endblock %}
+{% block heading %}{{ t("interface_error.heading") }}{% endblock %}
+{% block content %}
+<p>{{ t("interface_error.identifier").format(id=error_id) }}</p>
+{{ error_report(error_report_view, 'interface-error', t, collapsed=false) }}
+<p><a href="/library">{{ t("interface_error.library") }}</a></p>
+{% endblock %}
