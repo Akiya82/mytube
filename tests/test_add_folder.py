@@ -2107,6 +2107,48 @@ async def test_a_move_whose_number_is_taken_in_the_target_is_reported(
     assert built["rows"][0]["number_taken"] is True
 
 
+async def test_a_late_move_collision_uses_fresh_numbers_and_keeps_batch_choices(
+    web_client, monkeypatch, db_stub
+):
+    monkeypatch.setattr(routes_folder, "probe", _probe_returning("compatible.json"))
+    db_stub.title_by_current_slug_result = _target_title()
+    db_stub.taken_episode_numbers_result = set()
+    db_stub.already_added_rows = [
+        _row_in_title("Horimiya/Horimiya - 01.mkv", number=1, title_id="source-title")
+    ]
+
+    async def blocked_move(conn, **kwargs):
+        assert kwargs["number"] == 2
+        db_stub.taken_episode_numbers_result = {2, 4}
+        raise queries.EpisodeNumberTaken(2)
+
+    monkeypatch.setattr(queries, "reparent_edition_to_episode", blocked_move)
+    contexts = []
+    render = routes_folder.render
+
+    def capture(*args, **kwargs):
+        contexts.append(kwargs)
+        return render(*args, **kwargs)
+
+    monkeypatch.setattr(routes_folder, "render", capture)
+    form = _horimiya_form(
+        title_mode="existing", target_title_id="target-t1", move_0="1",
+        episode_number_0="02", episode_number_1="3", episode_number_2="5",
+        name="Alternate name", slug="alternate-slug",
+    )
+    async with web_client:
+        response = await web_client.post("/add-folder/Horimiya", data=form)
+    assert response.status_code == 200
+    screen = contexts[-1]
+    moved = screen["rows"][0]
+    assert moved["checked"] and moved["move_checked"]
+    assert moved["number_taken"] and moved["number_value"] == "02"
+    assert moved["suggested_number"] == 1
+    assert screen["title_name"] == "Alternate name"
+    assert screen["slug_plan"].chosen == "alternate-slug"
+    assert db_stub.enqueue_job_calls == []
+
+
 async def test_the_row_already_here_offers_no_checkbox_at_all(
     web_client, monkeypatch, db_stub
 ):

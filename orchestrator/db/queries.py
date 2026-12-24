@@ -1889,6 +1889,10 @@ class EpisodeNumberTaken(Exception):
     refusal; nothing about the episode is written.
     """
 
+    def __init__(self, number: int):
+        self.number = number
+        super().__init__(number)
+
 
 async def title_by_current_slug(
     conn: asyncpg.Connection, slug: str

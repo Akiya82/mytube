@@ -316,6 +316,31 @@ def suggest_edition_slug(
 
 # --- The folder confirmation screen's save ----
 
+_MAX_EPISODE_NUMBER = 2**31 - 1
+
+
+def parse_move_episode_number(value: str) -> int | None:
+    value = value.strip()
+    if not value.isdecimal():
+        return None
+    try:
+        number = int(value)
+    except ValueError:
+        return None
+    return number if number <= _MAX_EPISODE_NUMBER else None
+
+
+def nearest_free_episode_number(number: int, occupied: set[int]) -> int | None:
+    """Find a representable free number, preferring the higher one on a tie."""
+    for distance in range(1, len(occupied) + 2):
+        higher = number + distance
+        if higher <= _MAX_EPISODE_NUMBER and higher not in occupied:
+            return higher
+        lower = number - distance
+        if lower >= 0 and lower not in occupied:
+            return lower
+    return None
+
 
 @dataclass(frozen=True)
 class FolderValidation:

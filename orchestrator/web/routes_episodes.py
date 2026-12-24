@@ -29,7 +29,11 @@ from fastapi.responses import RedirectResponse, Response
 
 from orchestrator.config import get_settings
 from orchestrator.db import queries
-from orchestrator.media.add import plan_slug
+from orchestrator.media.add import (
+    nearest_free_episode_number,
+    parse_move_episode_number,
+    plan_slug,
+)
 from orchestrator.reaper import reap_once
 from orchestrator.recognize import recognize_filename
 from orchestrator.resolve import _readiness_status_code
@@ -548,6 +552,9 @@ async def _render_move_form(
     number_value: str | None,
     selected_target_title_id: str | None,
     error_key: str | None = None,
+    conflict_number: int | None = None,
+    suggested_number: int | None = None,
+    selected_candidate=None,
     slug_plan=None,
 ) -> Response:
     """Shared render for the move form's not-done state -- the GET route's
@@ -593,6 +600,10 @@ async def _render_move_form(
     ]
     if title_match is not None:
         candidates.sort(key=lambda row: row["title_id"] != title_match["title_id"])
+    if selected_candidate is not None and not any(
+        row["title_id"] == selected_candidate["title_id"] for row in candidates
+    ):
+        candidates.insert(0, selected_candidate)
 
     return render(
         request,
@@ -607,6 +618,8 @@ async def _render_move_form(
         candidates=candidates,
         selected_target_title_id=selected_target_title_id,
         error_key=error_key,
+        conflict_number=conflict_number,
+        suggested_number=suggested_number,
         slug_plan=slug_plan,
     )
 
@@ -682,10 +695,9 @@ async def move_confirm_route(
         if target is None:
             return Response(status_code=404)
 
-        clean_number = number.strip()
-        if not clean_number.isdigit():
+        parsed_number = parse_move_episode_number(number)
+        if parsed_number is None:
             return Response(status_code=400)
-        parsed_number = int(clean_number)
 
         if mode == "existing":
             target_title_parsed = _parse_uuid(target_title_id)
@@ -705,7 +717,8 @@ async def move_confirm_route(
                     target_title_id=target_title_parsed,
                     number=parsed_number,
                 )
-            except queries.EpisodeNumberTaken:
+            except queries.EpisodeNumberTaken as conflict:
+                taken = await queries.taken_episode_numbers(conn, target_title_parsed)
                 return await _render_move_form(
                     request,
                     conn,
@@ -716,6 +729,9 @@ async def move_confirm_route(
                     number_value=number,
                     selected_target_title_id=target_title_id,
                     error_key="library.renumber.taken",
+                    conflict_number=conflict.number,
+                    suggested_number=nearest_free_episode_number(conflict.number, taken),
+                    selected_candidate=existing_target,
                 )
             new_slug = existing_target["slug"]
 
@@ -749,16 +765,15 @@ async def move_confirm_route(
                 new_title_id = await queries.create_title_shell(
                     conn, clean_name, slug_plan.chosen
                 )
-
-            await queries.reparent_edition_to_episode(
-                conn,
-                edition_id=target["edition_id"],
-                old_title_id=target["title_id"],
-                old_episode_id=target["episode_id"],
-                old_slug=target["slug"],
-                target_title_id=new_title_id,
-                number=parsed_number,
-            )
+                await queries.reparent_edition_to_episode(
+                    conn,
+                    edition_id=target["edition_id"],
+                    old_title_id=target["title_id"],
+                    old_episode_id=target["episode_id"],
+                    old_slug=target["slug"],
+                    target_title_id=new_title_id,
+                    number=parsed_number,
+                )
             new_slug = slug_plan.chosen
 
         else:

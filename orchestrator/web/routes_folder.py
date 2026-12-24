@@ -45,6 +45,8 @@ from orchestrator.config import get_settings
 from orchestrator.db import queries
 from orchestrator.media.add import (
     FolderValidation,
+    nearest_free_episode_number,
+    parse_move_episode_number,
     plan_slug,
     required_free_bytes,
     suggest_edition_slug,
@@ -1105,19 +1107,7 @@ def _parse_option_choice(value: str) -> tuple[str, int] | None:
 
 
 def _row_number(form, index: int) -> int | None:
-    """The submitted `episode_number_{index}` field, parsed exactly the
-    way `routes_titles._parse_episode_number` already parses the single-
-    file form's identical field: `None` for blank, negative, or anything
-    that is not a plain whole number -- never a guess, never a raise. A
-    negative number never reaches this far as a plain string (`"-1"` is
-    not `.isdigit()`), so "below zero" and "not a whole number" collapse
-    onto the identical `None` outcome the "no number" refusal already
-    covers.
-    """
-    raw = (form.get(f"episode_number_{index}") or "").strip()
-    if not raw.isdigit():
-        return None
-    return int(raw)
+    return parse_move_episode_number(form.get(f"episode_number_{index}") or "")
 
 
 def _resolve_audio_selection(
@@ -1335,6 +1325,7 @@ def _render_refused_folder_screen(
     subtitle_choice_index: int | None,
     stereo_layout: str,
     validation: FolderValidation,
+    taken_numbers: set[int],
     active_index: int,
     group_summaries: list[dict],
     audio_mode_form=None,
@@ -1361,6 +1352,7 @@ def _render_refused_folder_screen(
         mode = "new"
 
     ticked_numbers = Counter(r["number"] for r in resolved_rows if r["ticked"])
+    occupied = taken_numbers | (ticked_numbers.keys() - {None})
 
     rows = []
     for original, resolved in zip(built["rows"], resolved_rows):
@@ -1375,13 +1367,16 @@ def _render_refused_folder_screen(
         row["checked"] = resolved["include_ticked"]
         row["move_checked"] = resolved["move_ticked"] if moved else row["move_checked"]
         row["number"] = resolved["number"]
+        row["number_value"] = resolved["number_value"]
         row["number_missing"] = resolved["ticked"] and resolved["number"] is None
         row["number_duplicate"] = (
             resolved["ticked"]
             and resolved["number"] is not None
             and ticked_numbers[resolved["number"]] > 1
         )
-        row["number_taken"] = resolved["number_taken"]
+        row["number_taken"] = not row["already_here"] and row["number"] in taken_numbers
+        if row["number_taken"] and resolved["ticked"]:
+            row["suggested_number"] = nearest_free_episode_number(row["number"], occupied)
         row["selected_audio_fallback_index"] = resolved.get(
             "selected_audio_fallback_index"
         )
@@ -2048,6 +2043,7 @@ async def folder_confirm_submit_route(request: Request, path: str):
                     "include_ticked": include_ticked,
                     "move_ticked": move_ticked,
                     "number": number,
+                    "number_value": form.get(f"episode_number_{i}", ""),
                     "number_taken": number_taken,
                     "compatible": row["compatible"],
                     "highlighted": row["highlighted"],
@@ -2097,7 +2093,7 @@ async def folder_confirm_submit_route(request: Request, path: str):
         ):
             return _unreachable_response(request, status_code=400)
 
-        if not validation.ok:
+        def refuse(validation, taken_numbers):
             return _render_refused_folder_screen(
                 request,
                 rel_path=rel_path,
@@ -2110,110 +2106,122 @@ async def folder_confirm_submit_route(request: Request, path: str):
                 subtitle_choice_index=subtitle_choice_index,
                 stereo_layout=stereo_layout,
                 validation=validation,
+                taken_numbers=taken_numbers,
                 active_index=active_index,
                 group_summaries=group_summaries,
                 audio_mode_form=form,
                 audio_refusals=refusals,
             )
 
-        async with conn.transaction():
-            await conn.execute(
-                "SELECT pg_advisory_xact_lock($1)", queries.SLUG_CLAIM_LOCK_KEY
-            )
+        if not validation.ok:
+            taken = built["taken_numbers"] if mode == "existing" else set()
+            return refuse(validation, taken)
 
-            edition_specs = []
-            for r in new_rows:
-                edition_id = uuid.uuid4()
-                object_key = f"{edition_id}.mp4"
-                audio_kind, audio_index, audio_external, audio_channels = r[
-                    "audio_selection"
-                ]
-                external_audio_rel_path = (
-                    relative_to_root(root, Path(audio_external))
-                    if audio_kind == "external" and audio_external
-                    else None
-                )
-                r["audio_stream_index"] = (
-                    audio_index if audio_kind == "embedded" else None
-                )
-                r["external_audio_rel_path"] = external_audio_rel_path
-                edition_specs.append(
-                    {
-                        "number": r["number"],
-                        "edition_id": edition_id,
-                        "object_key": object_key,
-                        "source_path": r["rel_path"],
-                        "audio_stream_index": r["audio_stream_index"],
-                        "audio_channels": audio_channels,
-                        "stereo_layout": None if is_convert else stereo_layout,
-                    }
+        try:
+            async with conn.transaction():
+                await conn.execute(
+                    "SELECT pg_advisory_xact_lock($1)", queries.SLUG_CLAIM_LOCK_KEY
                 )
 
-            if mode == "new":
-                title_id, _episode_ids = await queries.create_title_with_episodes(
-                    conn,
-                    submitted_name or built["title_name"],
-                    submitted_slug or built["slug_plan"].chosen,
-                    edition_specs,
-                    season_number=built["season"],
-                )
-            else:
-                title_id = built["title_match"]["title_id"]
-                if edition_specs:
-                    await queries.attach_episodes_to_title(
-                        conn, title_id, edition_specs
+                edition_specs = []
+                for r in new_rows:
+                    edition_id = uuid.uuid4()
+                    object_key = f"{edition_id}.mp4"
+                    audio_kind, audio_index, audio_external, audio_channels = r[
+                        "audio_selection"
+                    ]
+                    external_audio_rel_path = (
+                        relative_to_root(root, Path(audio_external))
+                        if audio_kind == "external" and audio_external
+                        else None
+                    )
+                    r["audio_stream_index"] = (
+                        audio_index if audio_kind == "embedded" else None
+                    )
+                    r["external_audio_rel_path"] = external_audio_rel_path
+                    edition_specs.append(
+                        {
+                            "number": r["number"],
+                            "edition_id": edition_id,
+                            "object_key": object_key,
+                            "source_path": r["rel_path"],
+                            "audio_stream_index": r["audio_stream_index"],
+                            "audio_channels": audio_channels,
+                            "stereo_layout": None if is_convert else stereo_layout,
+                        }
                     )
 
-            for r in move_rows:
-                already_added = r["already_added"]
-                await queries.reparent_edition_to_episode(
-                    conn,
-                    edition_id=already_added["edition_id"],
-                    old_title_id=already_added["title_id"],
-                    old_episode_id=already_added["episode_id"],
-                    old_slug=already_added["slug"],
-                    target_title_id=title_id,
-                    number=r["number"],
-                )
-
-            # One ordinary job per new edition -- a moved row
-            # enqueues nothing, nothing is being processed for it, only
-            # repointed.
-            for r, spec in zip(new_rows, edition_specs):
-                if is_convert:
-                    result = results_by_path[r["rel_path"]]
-                    sub_kind, sub_index, sub_path = _resolve_subtitle_selection(
-                        result, r["subtitle_signature"]
-                    )
-                    subtitle_path = (
-                        relative_to_root(root, Path(sub_path)) if sub_path else None
-                    )
-                    await queries.enqueue_job(
+                if mode == "new":
+                    title_id, _episode_ids = await queries.create_title_with_episodes(
                         conn,
-                        kind="transcode",
-                        title_id=title_id,
-                        edition_id=spec["edition_id"],
-                        source_path=r["rel_path"],
-                        audio_stream_index=r["audio_stream_index"],
-                        subtitle_kind=sub_kind,
-                        subtitle_stream_index=sub_index,
-                        subtitle_path=subtitle_path,
-                        stereo_layout=stereo_layout,
-                        external_audio_path=r["external_audio_rel_path"],
-                        audio_mode=audio_mode,
+                        submitted_name or built["title_name"],
+                        submitted_slug or built["slug_plan"].chosen,
+                        edition_specs,
+                        season_number=built["season"],
                     )
                 else:
-                    await queries.enqueue_job(
+                    title_id = built["title_match"]["title_id"]
+                    if edition_specs:
+                        await queries.attach_episodes_to_title(
+                            conn, title_id, edition_specs
+                        )
+
+                for r in move_rows:
+                    already_added = r["already_added"]
+                    await queries.reparent_edition_to_episode(
                         conn,
-                        kind="remux",
-                        title_id=title_id,
-                        edition_id=spec["edition_id"],
-                        source_path=r["rel_path"],
-                        audio_stream_index=r["audio_stream_index"],
-                        external_audio_path=r["external_audio_rel_path"],
-                        audio_mode=audio_mode,
+                        edition_id=already_added["edition_id"],
+                        old_title_id=already_added["title_id"],
+                        old_episode_id=already_added["episode_id"],
+                        old_slug=already_added["slug"],
+                        target_title_id=title_id,
+                        number=r["number"],
                     )
 
-            await queries.touch_title_changed(conn, title_id)
+                # One ordinary job per new edition -- a moved row
+                # enqueues nothing, nothing is being processed for it, only
+                # repointed.
+                for r, spec in zip(new_rows, edition_specs):
+                    if is_convert:
+                        result = results_by_path[r["rel_path"]]
+                        sub_kind, sub_index, sub_path = _resolve_subtitle_selection(
+                            result, r["subtitle_signature"]
+                        )
+                        subtitle_path = (
+                            relative_to_root(root, Path(sub_path)) if sub_path else None
+                        )
+                        await queries.enqueue_job(
+                            conn,
+                            kind="transcode",
+                            title_id=title_id,
+                            edition_id=spec["edition_id"],
+                            source_path=r["rel_path"],
+                            audio_stream_index=r["audio_stream_index"],
+                            subtitle_kind=sub_kind,
+                            subtitle_stream_index=sub_index,
+                            subtitle_path=subtitle_path,
+                            stereo_layout=stereo_layout,
+                            external_audio_path=r["external_audio_rel_path"],
+                            audio_mode=audio_mode,
+                        )
+                    else:
+                        await queries.enqueue_job(
+                            conn,
+                            kind="remux",
+                            title_id=title_id,
+                            edition_id=spec["edition_id"],
+                            source_path=r["rel_path"],
+                            audio_stream_index=r["audio_stream_index"],
+                            external_audio_path=r["external_audio_rel_path"],
+                            audio_mode=audio_mode,
+                        )
+
+                await queries.touch_title_changed(conn, title_id)
+        except queries.EpisodeNumberTaken as conflict:
+            if mode != "existing":
+                raise
+            taken = await queries.taken_episode_numbers(conn, title_id)
+            taken.add(conflict.number)
+            return refuse(FolderValidation(False, "folder.validation.blocked"), taken)
 
     return RedirectResponse("/library", status_code=302)
