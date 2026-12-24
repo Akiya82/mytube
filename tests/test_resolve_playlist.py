@@ -7,10 +7,12 @@ answers a generated document rather than a redirect to one file.
 """
 
 import uuid
+from types import SimpleNamespace
 
 import httpx
 import pytest
 
+from orchestrator import signing
 from orchestrator.config import get_settings
 from orchestrator.db import queries
 from orchestrator.main import app
@@ -261,6 +263,7 @@ def _patch_delivery(monkeypatch, row, artifacts):
 async def test_a_generated_list_is_answered_with_signed_addresses_and_marked_unstorable(
     monkeypatch, client, settings
 ):
+    monkeypatch.setattr(signing, "time", SimpleNamespace(time=lambda: 1_800_000_000))
     keys = [
         "a1b2c3d4-0000-0000-0000-00000000000{}.mp4".format(index) for index in range(2)
     ]
