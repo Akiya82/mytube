@@ -16,7 +16,9 @@ import boto3
 from botocore.client import Config
 from botocore.exceptions import ClientError
 
+from orchestrator import diagnostic_events
 from orchestrator.config import get_settings
+from orchestrator.diagnostic_events import Operation
 
 logger = logging.getLogger(__name__)
 
@@ -226,7 +228,12 @@ def storage_usage() -> StorageUsage:
     if cached is not None and _usage_cache["expires_at"] > now:
         return cached
 
-    listing = list_all_objects()
+    try:
+        listing = list_all_objects()
+    except Exception:
+        diagnostic_events.observe(Operation.STORAGE_LIST, succeeded=False)
+        raise
+    diagnostic_events.observe(Operation.STORAGE_LIST, succeeded=True)
     settings = get_settings()
     total_bytes = sum(listing.values())
     free_bytes = None

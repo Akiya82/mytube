@@ -12,6 +12,8 @@ from unittest.mock import MagicMock
 import pytest
 
 import orchestrator.storage as storage
+from orchestrator import diagnostic_events
+from orchestrator.diagnostic_events import Operation
 
 
 @pytest.fixture(autouse=True)
@@ -248,3 +250,23 @@ def test_two_consecutive_usage_reads_with_no_write_share_one_cached_listing(
     storage.storage_usage()
 
     assert client.get_paginator.return_value.paginate.call_count == 1
+
+
+def test_storage_observes_failed_and_fresh_listings_but_not_cached_reads(monkeypatch):
+    observed = []
+    monkeypatch.setattr(
+        diagnostic_events,
+        "observe",
+        lambda operation, *, succeeded: observed.append((operation, succeeded)),
+    )
+    refused = RuntimeError("private S3 response")
+    client = _stub_listing_client(monkeypatch, refused, [{"Contents": []}])
+
+    with pytest.raises(RuntimeError) as failed:
+        storage.storage_usage()
+    assert failed.value is refused
+    valid = storage.storage_usage()
+    assert storage.storage_usage() is valid
+
+    assert client.get_paginator.return_value.paginate.call_count == 2
+    assert observed == [(Operation.STORAGE_LIST, False), (Operation.STORAGE_LIST, True)]

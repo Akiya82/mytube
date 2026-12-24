@@ -9,12 +9,15 @@ other two.
 """
 
 import asyncio
+from collections import deque
+from contextlib import asynccontextmanager
+from uuid import uuid4
 
 import pytest
 
-from orchestrator import reaper
+from orchestrator import diagnostic_events, reaper
 from orchestrator.config import get_settings
-from orchestrator.db import queries
+from orchestrator.db import error_journal, queries
 
 
 @pytest.fixture(autouse=True)
@@ -35,6 +38,13 @@ class _AcquireCtx:
 class _PoolLike:
     def acquire(self):
         return _AcquireCtx()
+
+
+@pytest.fixture(autouse=True)
+def isolate_diagnostic_outcomes(monkeypatch):
+    monkeypatch.setattr(
+        diagnostic_events, "_pending", deque(maxlen=diagnostic_events._MAX_PENDING)
+    )
 
 
 @pytest.fixture
@@ -189,3 +199,62 @@ async def test_one_sweep_failing_does_not_stop_the_other_two(monkeypatch):
         await reaper.run_reaper(_PoolLike())
 
     assert ran == ["titles", "playlists", "sessions"]
+
+
+async def test_real_playlist_attempts_repeat_recover_and_reopen_in_journal(
+    sweep, db_conn, monkeypatch, caplog
+):
+    state, calls = sweep
+    playlist_id = uuid4()
+    private_key = "private/object-key.mp4"
+    state["due"] = [playlist_id]
+    state["keys"] = {playlist_id: ["readable.mp4", private_key]}
+
+    class Pool:
+        @asynccontextmanager
+        async def acquire(self):
+            yield db_conn
+
+    pool = Pool()
+    state["delete_fails"] = {private_key}
+    await reaper.reap_playlists_once(pool)
+    await diagnostic_events.flush_pending(pool)
+    first, = await error_journal.recent(db_conn)
+    await error_journal.mark_read(db_conn, first["id"])
+    assert calls["finished"] == []
+
+    await reaper.reap_playlists_once(pool)
+    await diagnostic_events.flush_pending(pool)
+    repeated, = await error_journal.recent(db_conn)
+    assert repeated["id"] == first["id"]
+    assert repeated["repeat_count"] == 2
+    assert repeated["first_at"] == first["first_at"]
+    assert repeated["last_at"] >= first["first_at"]
+    assert repeated["read_at"] is not None
+    assert private_key not in error_journal.read_report(repeated).render()
+
+    state["delete_fails"].clear()
+    await reaper.reap_playlists_once(pool)
+    assert calls["finished"] == [playlist_id]
+
+    async def unavailable(*args, **kwargs):
+        raise RuntimeError("private database connection detail")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(error_journal, "record_recovery", unavailable)
+        await diagnostic_events.flush_pending(pool)
+        open_incident, = await error_journal.recent(db_conn)
+        assert open_incident["recovered_at"] is None
+
+    assert "private database connection detail" not in caplog.text
+    await diagnostic_events.flush_pending(pool)
+    recovered, = await error_journal.recent(db_conn)
+    assert recovered["recovered_at"] is not None
+
+    state["delete_fails"] = {private_key}
+    await reaper.reap_playlists_once(pool)
+    await diagnostic_events.flush_pending(pool)
+    newest, old = await error_journal.recent(db_conn)
+    assert newest["id"] != old["id"]
+    assert newest["read_at"] is None
+    assert newest["repeat_count"] == 1

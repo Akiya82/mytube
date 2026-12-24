@@ -33,16 +33,33 @@ the stale-job sweep's, and in any other pairing of the four.
 
 import asyncio
 import logging
+from collections.abc import Sequence
+from uuid import UUID
 
 import asyncpg
 
+from orchestrator import diagnostic_events
 from orchestrator.config import get_settings
 from orchestrator.db import queries
+from orchestrator.diagnostic_events import Operation
 from orchestrator.storage import delete_object
 
 logger = logging.getLogger(__name__)
 
 POLL_INTERVAL_SECONDS = 30
+
+
+async def _delete_objects(keys: Sequence[str], operation: Operation, resource: UUID) -> bool:
+    """Report one deletion attempt for the resource after trying every key."""
+    failed = False
+    for key in keys:
+        try:
+            await asyncio.to_thread(delete_object, key)
+        except Exception:
+            failed = True
+    if keys:
+        diagnostic_events.observe(operation, resource=resource, succeeded=not failed)
+    return not failed
 
 
 async def reap_once(pool: asyncpg.Pool) -> None:
@@ -63,18 +80,7 @@ async def reap_once(pool: asyncpg.Pool) -> None:
             # video objects alone -- deleted here, same per-object
             # exception isolation, so one bad key never stops the rest.
             keys = list(row["object_keys"] or []) + list(row["poster_keys"] or [])
-            failed = False
-            for object_key in keys:
-                try:
-                    await asyncio.to_thread(delete_object, object_key)
-                except Exception:
-                    failed = True
-                    logger.exception(
-                        "reaper: failed to delete object %s for title %s",
-                        object_key,
-                        title_id,
-                    )
-            if failed:
+            if not await _delete_objects(keys, Operation.DELETE_TITLE, title_id):
                 # The title stays pending_delete so the next cycle retries.
                 # Flipping it to 'deleted' with bytes still in the bucket
                 # would record the work as done and leave an object nothing
@@ -96,18 +102,7 @@ async def reap_once(pool: asyncpg.Pool) -> None:
         for row in await queries.due_for_reaping_episodes(conn):
             episode_id = row["episode_id"]
             keys = await queries.episode_object_keys(conn, episode_id)
-            failed = False
-            for object_key in keys:
-                try:
-                    await asyncio.to_thread(delete_object, object_key)
-                except Exception:
-                    failed = True
-                    logger.exception(
-                        "reaper: failed to delete object %s for episode %s",
-                        object_key,
-                        episode_id,
-                    )
-            if failed:
+            if not await _delete_objects(keys, Operation.DELETE_EPISODE, episode_id):
                 # Same retry-next-cycle rule as the title sweep above: an
                 # episode still pending_delete with an object left in the
                 # bucket must never be recorded as reaped.
@@ -125,18 +120,7 @@ async def reap_once(pool: asyncpg.Pool) -> None:
         for row in await queries.due_for_reaping_editions(conn):
             edition_id = row["edition_id"]
             keys = await queries.edition_object_keys(conn, edition_id)
-            failed = False
-            for object_key in keys:
-                try:
-                    await asyncio.to_thread(delete_object, object_key)
-                except Exception:
-                    failed = True
-                    logger.exception(
-                        "reaper: failed to delete object %s for edition %s",
-                        object_key,
-                        edition_id,
-                    )
-            if failed:
+            if not await _delete_objects(keys, Operation.DELETE_EDITION, edition_id):
                 continue
             await queries.delete_edition(conn, edition_id)
 
@@ -167,31 +151,17 @@ async def reap_playlists_once(pool: asyncpg.Pool) -> None:
     async with pool.acquire() as conn:
         for row in await queries.due_for_reaping_playlists(conn):
             playlist_id = row["playlist_id"]
-            failed = False
-            for object_key in await queries.playlist_artifact_keys(conn, playlist_id):
-                try:
-                    await asyncio.to_thread(delete_object, object_key)
-                except Exception:
-                    failed = True
-                    logger.exception(
-                        "reaper: failed to delete object %s for playlist %s",
-                        object_key,
-                        playlist_id,
-                    )
-            if failed:
+            keys = await queries.playlist_artifact_keys(conn, playlist_id)
+            if not await _delete_objects(keys, Operation.DELETE_PLAYLIST, playlist_id):
                 # Stays pending_delete so the next cycle retries.
                 continue
             await queries.finish_delete_playlist(conn, playlist_id)
 
         sign_ttl_seconds = get_settings().sign_ttl_seconds
         for artifact in await queries.due_for_reclaim_artifacts(conn, sign_ttl_seconds):
-            try:
-                await asyncio.to_thread(delete_object, artifact["object_key"])
-            except Exception:
-                logger.exception(
-                    "reaper: failed to delete superseded artifact %s",
-                    artifact["object_key"],
-                )
+            if not await _delete_objects(
+                [artifact["object_key"]], Operation.DELETE_SUPERSEDED_ARTIFACT, artifact["id"]
+            ):
                 continue
             await queries.delete_playlist_artifact(conn, artifact["id"])
 
@@ -331,4 +301,5 @@ async def run_reaper(pool: asyncpg.Pool) -> None:
             await sweep_stale_jobs(pool)
         except Exception:
             logger.exception("reaper: stale-job sweep cycle failed")
+        await diagnostic_events.flush_pending(pool)
         await asyncio.sleep(POLL_INTERVAL_SECONDS)
