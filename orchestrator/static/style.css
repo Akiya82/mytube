@@ -110,7 +110,29 @@ button:focus-visible {
 
 .site-nav {
   display: flex;
+  flex-wrap: wrap;
   gap: var(--space-md);
+}
+
+.journal-count {
+  margin-inline-start: var(--space-xs);
+}
+
+.journal-entries {
+  padding: 0;
+  list-style: none;
+}
+
+.journal-entry {
+  margin-block-end: var(--space-md);
+  padding: var(--space-md);
+  border: 1px solid var(--surface-secondary-border);
+  border-radius: 0.5rem;
+}
+
+.journal-entry [hidden],
+.journal-entry [data-journal-feedback]:empty {
+  display: none;
 }
 
 .site-nav__link {

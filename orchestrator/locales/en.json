@@ -299,5 +299,17 @@
   "folder.audio_mode.scope": "The audio mode only applies to files that will be processed.",
   "folder.audio_mode.reload": "Reopen folder",
   "audio.stored.unspecified": "Unspecified",
-  "audio.stored.unknown": "Unknown"
+  "audio.stored.unknown": "Unknown",
+  "journal.title": "Error journal",
+  "journal.unread_count": "New errors — {count}",
+  "journal.new_group": "New",
+  "journal.read_group": "Read",
+  "journal.new_entry": "New",
+  "journal.mark_read": "Mark as read",
+  "journal.occurrences": "Occurrences — {count}",
+  "journal.first_failure": "First failure",
+  "journal.last_failure": "Last failure",
+  "journal.empty_heading": "No errors recorded",
+  "journal.empty_body": "Job and background task failures will appear here.",
+  "journal.read_failed": "Could not mark this error as read. Try again."
 }

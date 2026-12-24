@@ -299,5 +299,17 @@
   "folder.audio_mode.scope": "Режим звука применяется к файлам, которые будут обработаны.",
   "folder.audio_mode.reload": "Открыть папку заново",
   "audio.stored.unspecified": "Не указан",
-  "audio.stored.unknown": "Неизвестно"
+  "audio.stored.unknown": "Неизвестно",
+  "journal.title": "Журнал ошибок",
+  "journal.unread_count": "Новые ошибки — {count}",
+  "journal.new_group": "Новые",
+  "journal.read_group": "Прочитанные",
+  "journal.new_entry": "Новая",
+  "journal.mark_read": "Отметить прочитанной",
+  "journal.occurrences": "Число сбоев — {count}",
+  "journal.first_failure": "Первый сбой",
+  "journal.last_failure": "Последний сбой",
+  "journal.empty_heading": "Ошибок пока нет",
+  "journal.empty_body": "Здесь появятся ошибки заданий и фоновых задач.",
+  "journal.read_failed": "Не удалось отметить ошибку прочитанной. Попробуйте ещё раз."
 }

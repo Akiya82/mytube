@@ -340,15 +340,20 @@ class SafeErrorReport:
             stderr_tail=payload["stderr_tail"], omitted=payload["omitted"],
         )
 
-    def render(self, locale: str = "en", *, screen: ReportScreen | None = None) -> str:
-        labels = _LABELS.get(locale, _LABELS["en"])
-        stage = (
+    def reason_text(self, locale: str) -> str:
+        return _reason_text(self.reason_key, locale)
+
+    def stage_text(self, locale: str) -> str:
+        return (
             _STAGE_NAMES_RU[self.stage] if locale == "ru"
             else self.stage.value.replace("_", " ").capitalize()
         )
+
+    def render(self, locale: str = "en", *, screen: ReportScreen | None = None) -> str:
+        labels = _LABELS.get(locale, _LABELS["en"])
         lines = [
-            f"{labels['reason']} · {_reason_text(self.reason_key, locale)}",
-            f"{labels['stage']} · {stage}",
+            f"{labels['reason']} · {self.reason_text(locale)}",
+            f"{labels['stage']} · {self.stage_text(locale)}",
             f"{labels['time']} · {self.occurred_at.isoformat(timespec='seconds')}",
         ]
         if self.converter_alias is not None:

@@ -40,6 +40,7 @@ from orchestrator.media.queue import run_add_consumer
 from orchestrator.reaper import run_reaper
 from orchestrator.resolve import router as resolve_router
 from orchestrator.web.routes_auth import router as auth_router
+from orchestrator.web.routes_error_journal import router as error_journal_router
 from orchestrator.web.routes_episodes import router as episodes_router
 from orchestrator.web.routes_folder import router as folder_router
 from orchestrator.web.routes_playlists import router as playlists_router
@@ -256,6 +257,7 @@ app.include_router(titles_router)
 app.include_router(episodes_router)
 app.include_router(preview_router)
 app.include_router(auth_router)
+app.include_router(error_journal_router)
 app.include_router(playlists_router)
 # The converter's own router -- same application, same hostname, no
 # second host and no second port. Reachable through the existing edge

@@ -7,6 +7,7 @@
   <link rel="stylesheet" href="/static/style.css">
   <script src="/static/audio-mode.js" defer></script>
   <script src="/static/app.js" defer></script>
+  {% if not minimal_header %}<script src="/static/error-journal.js" defer></script>{% endif %}
 </head>
 <body>
   {# minimal_header (opt-in, like storage_usage above): the login and
@@ -24,6 +25,12 @@
       <a class="site-nav__link" href="/add">{{ t("nav.share") }}</a>
       <a class="site-nav__link" href="/library">{{ t("nav.library") }}</a>
       <a class="site-nav__link" href="/playlists/new">{{ t("nav.new_playlist") }}</a>
+      <a class="site-nav__link" href="/error-journal"{% if current_url == '/error-journal' %} aria-current="page"{% endif %}>
+        {{ t("journal.title") }}
+        <span class="journal-count" data-journal-count aria-hidden="true"{% if not journal_unread %} hidden{% endif %}>{{ journal_unread | default('') }}</span>
+        <span class="visually-hidden" data-journal-count-status role="status"
+          data-label="{{ t('journal.unread_count') }}">{% if journal_unread is defined %}{{ t("journal.unread_count").format(count=journal_unread) }}{% endif %}</span>
+      </a>
       {# A POST-only form-button, never a GET link: a `<a href="/logout">`
          is trivially triggerable by link prefetch, a stray click, or a
          third-party page rendering it as an image source -- every other
