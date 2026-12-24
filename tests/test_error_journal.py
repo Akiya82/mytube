@@ -53,6 +53,7 @@ async def test_journal_lists_unread_first_and_only_marks_named_incident(journal_
         occurred_at=now + timedelta(seconds=2),
     )
     async with pool.acquire() as conn:
+        unread_before = await error_journal.unread_count(conn)
         playlist = await queries.create_playlist(conn, "Removed title", f"removed-{uuid4().hex}")
         old_id = await error_journal.record_terminal(
             conn, event_id=uuid4(), report=old, playlist_id=playlist,
@@ -63,14 +64,16 @@ async def test_journal_lists_unread_first_and_only_marks_named_incident(journal_
         ids.update((old_id, current_id))
         await conn.execute("DELETE FROM playlists WHERE id = $1", playlist)
 
+    before_mark = unread_before + 2
+    after_mark = unread_before + 1
     async with _client(authenticated=True) as client:
         page = await client.get("/error-journal")
         count = await client.get("/error-journal/unread")
         assert page.status_code == count.status_code == 200
         assert page.headers["cache-control"] == count.headers["cache-control"] == "no-store"
-        assert count.json() == {"unread": 2}
+        assert count.json() == {"unread": before_mark}
         assert page.text.index(str(current_id)) < page.text.index(str(old_id))
-        assert "New errors — 2" in page.text
+        assert f"New errors — {before_mark}" in page.text
         assert old.render("en", screen=ReportScreen.JOURNAL) in unescape(page.text)
         assert "Removed title" not in page.text
 
@@ -83,7 +86,7 @@ async def test_journal_lists_unread_first_and_only_marks_named_incident(journal_
             f"/error-journal/{current_id}/read", headers={"Origin": "https://testserver:444"},
         )
         assert wrong_port.status_code == 403
-        assert (await client.get("/error-journal/unread")).json() == {"unread": 2}
+        assert (await client.get("/error-journal/unread")).json() == {"unread": before_mark}
 
         headers = {
             "X-Forwarded-Host": f"{ADMIN_FQDN}:8443",
@@ -91,14 +94,14 @@ async def test_journal_lists_unread_first_and_only_marks_named_incident(journal_
             "Origin": f"https://{ADMIN_FQDN}:8443",
         }
         marked = await client.post(f"/error-journal/{current_id}/read", headers=headers)
-        assert marked.status_code == 200 and marked.json() == {"unread": 1}
+        assert marked.status_code == 200 and marked.json() == {"unread": after_mark}
         assert marked.headers["cache-control"] == "no-store"
         async with pool.acquire() as conn:
             read_at = await conn.fetchval(
                 "SELECT read_at FROM error_incidents WHERE id = $1", current_id,
             )
         repeat = await client.post(f"/error-journal/{current_id}/read", headers=headers)
-        assert repeat.json() == {"unread": 1}
+        assert repeat.json() == {"unread": after_mark}
         missing = await client.post(f"/error-journal/{uuid4()}/read", headers=headers)
         assert missing.status_code == 404
 
@@ -114,7 +117,7 @@ async def test_journal_lists_unread_first_and_only_marks_named_incident(journal_
         assert russian.text.index(str(old_id)) < russian.text.index(str(current_id))
         for label in ("Журнал ошибок", "Число сбоев — 2", "Первый сбой", "Последний сбой"):
             assert label in russian.text
-        assert "Новые ошибки — 1" in russian.text
+        assert f"Новые ошибки — {after_mark}" in russian.text
 
         async with pool.acquire() as conn:
             recovered_at = now + timedelta(seconds=3)
@@ -131,7 +134,7 @@ async def test_journal_lists_unread_first_and_only_marks_named_incident(journal_
             ids.add(newest_id)
         last_page = await client.get("/error-journal")
         assert last_page.text.index(str(newest_id)) < last_page.text.index(str(old_id))
-        assert "New errors — 2" in last_page.text
+        assert f"New errors — {before_mark}" in last_page.text
 
 
 async def test_anonymous_cannot_open_journal_count_or_mutation(operator_present):
