@@ -156,7 +156,7 @@ def _reason_text(key: str, locale: str) -> str:
 
 
 def _reason_key(key: str) -> str:
-    if key in _DIAGNOSTIC_REASONS:
+    if key in _DIAGNOSTIC_REASONS or key in {"reason.unreadable", "reason.storage_full"}:
         return key
     if key.startswith(("failed.reason.", "playlist.refused.")) and _reason_text(key, "en") != key:
         return key

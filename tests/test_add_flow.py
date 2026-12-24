@@ -1433,7 +1433,7 @@ async def test_upload_failure_marks_failed_with_upload_key_and_aborts_multipart(
 
     edition = await raw_conn.fetchrow(
         """
-        SELECT e.object_key FROM editions e
+        SELECT e.id, e.object_key FROM editions e
         JOIN episodes ep ON ep.id = e.episode_id
         JOIN seasons s ON s.id = ep.season_id
         WHERE s.title_id = $1
@@ -1441,9 +1441,58 @@ async def test_upload_failure_marks_failed_with_upload_key_and_aborts_multipart(
         title["id"],
     )
     assert edition["object_key"] in storage_spy["abort"]
+    from orchestrator.db import error_journal
+
+    row = await raw_conn.fetchrow(
+        "SELECT report FROM error_incidents WHERE edition_id = $1", edition["id"]
+    )
+    report = error_journal.read_report(row)
+    assert report.reason_key == "failed.reason.upload"
+    assert report.command == ""
 
     leftover = [p for p in env["work_dir"].iterdir() if p.is_file()]
     assert leftover == []
+
+
+async def test_remux_failure_journals_ffmpeg_context(client, raw_conn, clips, monkeypatch):
+    from orchestrator.db import error_journal
+
+    run_ffmpeg = queue_module.run_ffmpeg_with_progress
+
+    async def fail_ffmpeg(argv, **kwargs):
+        broken = [*argv[:-1], "-c:v", "invalid_codec_for_test", argv[-1]]
+        return await run_ffmpeg(broken, **kwargs)
+
+    monkeypatch.setattr(queue_module, "run_ffmpeg_with_progress", fail_ffmpeg)
+    clip = clips["needs_reencode"]
+    response = await client.post(
+        f"/add/{clip['path'].name}",
+        data=_post_data(clip, name="Remux Report", slug="remux-report"),
+        follow_redirects=False,
+    )
+    assert response.status_code == 302
+
+    async def is_failed():
+        return await raw_conn.fetchval(
+            "SELECT status FROM titles WHERE name = 'Remux Report'"
+        ) == "failed"
+
+    await _wait_until(is_failed)
+
+    row = await raw_conn.fetchrow(
+        """
+        SELECT i.report FROM error_incidents i
+        JOIN jobs j ON i.edition_id = j.edition_id
+        JOIN titles t ON t.id = j.title_id
+        WHERE t.name = 'Remux Report'
+        """
+    )
+    report = error_journal.read_report(row)
+    assert report.stage.value == "remux"
+    assert report.reason_key == "failed.reason.remux"
+    assert clip["path"].name in report.command
+    assert "invalid_codec_for_test" in report.command
+    assert str(clip["path"].parent) not in report.render()
 
 
 async def test_failure_after_successful_upload_deletes_the_completed_object(

@@ -196,7 +196,15 @@ def build(tmp_path, monkeypatch):
         "failed": [],
         "heartbeats": [],
         "finished": [],
+        "reports": [],
     }
+
+    async def record_terminal(conn, **entry):
+        calls["reports"].append(entry)
+
+    from orchestrator.db import error_journal
+
+    monkeypatch.setattr(error_journal, "record_terminal", record_terminal)
 
     async def playlist_build_inputs(conn, playlist_id):
         read_index = len(calls["inputs_read"])
@@ -478,13 +486,26 @@ async def test_ffmpeg_failing_is_reported_as_an_assembly_failure_not_a_check_one
     that came out is wrong, the other means it never came out.
     """
     state, calls = build
-    state["ffmpeg_error"] = remux.RemuxError("ffmpeg exited 1")
+    from mytube_media.runner import FfmpegFailed, FfmpegStage, FfmpegStderrCapture
 
-    await _run()
+    capture = FfmpegStderrCapture()
+    capture.feed(b"Unable to copy the stream\n")
+    state["ffmpeg_error"] = FfmpegFailed(
+        capture.last_lines(1),
+        context=capture.context(["ffmpeg", "-c", "copy"], FfmpegStage.PLAYLIST_SEGMENT),
+    )
+
+    job = await _run(attempt=2)
 
     assert _reasons(calls) == [REASON_KEY_ASSEMBLY]
     assert calls["uploaded"] == []
     assert _outcomes(calls) == ["failed"]
+    [entry] = calls["reports"]
+    assert entry["playlist_id"] == job.playlist_id
+    assert entry["report"].attempt == 2
+    assert entry["report"].stage.value == "playlist_segment"
+    assert "ffmpeg -c copy" in entry["report"].render()
+    assert "Unable to copy the stream" in entry["report"].render()
 
 
 async def test_more_than_one_heartbeat_covers_a_download_that_outlasts_the_interval(
@@ -530,6 +551,9 @@ async def test_a_download_failure_still_reaches_the_assembly_failure_handler(
     assert _reasons(calls) == [REASON_KEY_ASSEMBLY]
     assert calls["uploaded"] == []
     assert _outcomes(calls) == ["failed"]
+    [entry] = calls["reports"]
+    assert entry["report"].stage.value == "playlist_download"
+    assert entry["report"].command == ""
 
 
 async def test_a_failed_build_leaves_nothing_in_scratch(build):

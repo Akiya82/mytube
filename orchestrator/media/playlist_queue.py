@@ -77,9 +77,15 @@ from pathlib import Path
 import asyncpg
 
 from mytube_media import compat
-from mytube_media.runner import FfmpegStage, run_ffmpeg_with_progress
+from mytube_media.runner import (
+    FfmpegFailed,
+    FfmpegFailureContext,
+    FfmpegStage,
+    run_ffmpeg_with_progress,
+)
 from orchestrator.config import get_settings
 from orchestrator.db import queries
+from orchestrator.error_reports import ErrorStage
 from orchestrator.media import playlist_build
 from orchestrator.media.queue import heartbeat_while
 from orchestrator.storage import (
@@ -110,6 +116,10 @@ REASON_KEY_ASSEMBLY = "playlist.refused.assembly"
 # `claim_job`/`heartbeat_job`/`finish_job` -- fixed, since exactly one task
 # in this process ever claims a `playlist` row.
 PLAYLIST_CONSUMER_WORKER_NAME = "orchestrator-playlist-consumer"
+
+
+class _EmptyPlaylistError(Exception):
+    """The playlist has no live members to build."""
 
 
 class _InsufficientSpaceError(Exception):
@@ -198,6 +208,8 @@ async def _finish(
     outcome: str,
     reason_key: str | None = None,
     reason_params: dict | None = None,
+    failure_stage: ErrorStage = ErrorStage.PLAYLIST,
+    ffmpeg: FfmpegFailureContext | None = None,
 ) -> bool:
     """This consumer's only call to `finish_job` -- every outcome (done,
     cancelled, failed) reports through here. For a `failed` outcome, the
@@ -227,6 +239,15 @@ async def _finish(
             if wrote and outcome == "failed":
                 await queries.set_playlist_build_failed(
                     conn, job.playlist_id, reason_key, reason_params or {}
+                )
+                await queries.record_job_failure(
+                    conn,
+                    job.job_id,
+                    attempt=job.attempt,
+                    reason_key=reason_key,
+                    stage=failure_stage,
+                    playlist_id=job.playlist_id,
+                    ffmpeg=ffmpeg,
                 )
     if not wrote:
         logger.warning(
@@ -350,21 +371,14 @@ async def process_playlist_build(pool: asyncpg.Pool, job: PlaylistBuildJob) -> N
     def _should_cancel() -> bool:
         return cancel_state["requested"]
 
-    failure_stage = "playlist_inputs"
+    failure_stage = ErrorStage.PLAYLIST_INPUTS
     try:
         async with pool.acquire() as conn:
             members = await queries.playlist_build_inputs(conn, job.playlist_id)
 
         live = [m for m in members if not m["dropped"] and m["object_key"]]
         if not live:
-            await _finish(
-                pool,
-                job,
-                outcome="failed",
-                reason_key=REASON_KEY_EMPTY,
-                reason_params={},
-            )
-            return
+            raise _EmptyPlaylistError()
 
         parity = playlist_build.parity_verdict(live)
         if not parity.ok:
@@ -379,7 +393,7 @@ async def process_playlist_build(pool: asyncpg.Pool, job: PlaylistBuildJob) -> N
                 parity.reason_params,
             )
 
-        failure_stage = "playlist_scratch"
+        failure_stage = ErrorStage.PLAYLIST_SCRATCH
         required = playlist_build.required_build_bytes(live)
         free = await asyncio.to_thread(
             lambda: shutil.disk_usage(settings.work_dir).free
@@ -404,14 +418,14 @@ async def process_playlist_build(pool: asyncpg.Pool, job: PlaylistBuildJob) -> N
             # eight-gigabyte rip, and a download that outlasts the reaper's
             # own stale threshold must not get its job requeued out from
             # under it while the transfer is still healthily in flight.
-            failure_stage = "playlist_download"
+            failure_stage = ErrorStage.PLAYLIST_DOWNLOAD
             await heartbeat_while(
                 lambda: download_object_to_file(member["object_key"], str(source)),
                 heartbeat=_heartbeat,
                 stage="working",
             )
 
-            failure_stage = FfmpegStage.PLAYLIST_SEGMENT
+            failure_stage = ErrorStage.PLAYLIST_SEGMENT
             cmd = playlist_build.build_segment_command(source, segment)
             cmd = cmd[:-1] + ["-progress", "pipe:1", "-nostats", cmd[-1]]
 
@@ -436,11 +450,11 @@ async def process_playlist_build(pool: asyncpg.Pool, job: PlaylistBuildJob) -> N
             if result.cancelled:
                 raise _JobCancelled()
 
-            failure_stage = "playlist_segment_check"
+            failure_stage = ErrorStage.PLAYLIST_SEGMENT_CHECK
             duration = await _check_segment(segment)
 
             key = f"{uuid.uuid4()}.mp4"
-            failure_stage = "playlist_upload"
+            failure_stage = ErrorStage.PLAYLIST_UPLOAD
             await heartbeat_while(
                 lambda: put_object_from_file(str(segment), key, SEGMENT_CONTENT_TYPE),
                 heartbeat=_heartbeat,
@@ -466,12 +480,12 @@ async def process_playlist_build(pool: asyncpg.Pool, job: PlaylistBuildJob) -> N
                 )
             )
 
-        failure_stage = "playlist_manifest"
+        failure_stage = ErrorStage.PLAYLIST_MANIFEST
         check = playlist_build.validate_manifest(sections, set(uploaded))
         if not check.ok:
             raise _SegmentCheckError(f"{check.reason_key}: {check.reason_params}")
 
-        failure_stage = "playlist_publish"
+        failure_stage = ErrorStage.PLAYLIST_PUBLISH
         async with pool.acquire() as conn:
             swapped = await queries.set_playlist_built(
                 conn, job.playlist_id, "hls", artifacts
@@ -505,6 +519,8 @@ async def process_playlist_build(pool: asyncpg.Pool, job: PlaylistBuildJob) -> N
             outcome="failed",
             reason_key=reason_key,
             reason_params=_reason_params_for(exc),
+            failure_stage=failure_stage,
+            ffmpeg=exc.context if isinstance(exc, FfmpegFailed) else None,
         )
     finally:
         for path in scratch:
@@ -527,6 +543,8 @@ def _reason_key_for(exc: Exception) -> str:
     into the same assembly-failure bucket the previous `RemuxError` did --
     both mean the segment never came out.
     """
+    if isinstance(exc, _EmptyPlaylistError):
+        return REASON_KEY_EMPTY
     if isinstance(exc, _InsufficientSpaceError):
         return REASON_KEY_STORAGE_FULL
     if isinstance(exc, _SegmentCheckError):

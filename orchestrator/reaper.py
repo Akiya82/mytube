@@ -214,9 +214,9 @@ async def sweep_stale_jobs(pool: asyncpg.Pool) -> None:
     a fresh attempt, which looks exactly like the cancel button simply not
     working.
 
-    Composes three queries and isolates their per-row failures; it holds
-    no other knowledge of the schema, talks to no converter, and holds no
-    lock beyond each individual statement.
+    Each row is handled independently. The exhaustion query commits the
+    job, catalog failure and journal entry together after checking that
+    the selected attempt still owns a stale lease.
     """
     async with pool.acquire() as conn:
         due = await queries.due_for_requeue(conn, stale_after_seconds=JOB_STALE_SECONDS)
@@ -224,13 +224,15 @@ async def sweep_stale_jobs(pool: asyncpg.Pool) -> None:
             job_id = row["id"]
             try:
                 if row["cancel_requested"]:
-                    await queries.finish_job(
+                    wrote = await queries.finish_job(
                         conn,
                         job_id,
                         worker_name=row["worker_name"],
                         attempt=row["attempts"],
                         outcome="cancelled",
                     )
+                    if not wrote:
+                        continue
                     # A title's address never went live when the worker
                     # that would have finished it died first --
                     # hard-deleted with no tombstone, the same call the
@@ -255,30 +257,19 @@ async def sweep_stale_jobs(pool: asyncpg.Pool) -> None:
                         except (LookupError, ValueError):
                             pass
                 elif row["attempts"] >= queries.JOB_MAX_ATTEMPTS:
-                    reason = "failed.reason.crashed_converter"
-                    await queries.fail_job_exhausted(conn, job_id, reason_key=reason)
-                    # The job row alone is not what an operator sees --
-                    # without also writing the catalog row's own failure,
-                    # a title stays 'preparing' forever with no live job,
-                    # which the library query's join reads as "waiting",
-                    # not "failed": no Retry, no Dismiss, just a Cancel
-                    # button that answers not-found. A playlist
-                    # build in the same state says "Building..." forever
-                    # with no way to build it again.
-                    if row["title_id"] is not None:
-                        await queries.mark_title_failed(conn, row["title_id"], reason)
-                    elif row["playlist_id"] is not None:
-                        # The playlist refusal vocabulary already has a
-                        # key for exactly this: a build that did not
-                        # finish, previous version still playing. A
-                        # converter-specific key would say the same thing
-                        # a second way for a build that runs in this same
-                        # process.
-                        await queries.set_playlist_build_failed(
-                            conn, row["playlist_id"], "playlist.refused.assembly", {}
-                        )
+                    await queries.fail_job_exhausted(
+                        conn,
+                        job_id,
+                        reason_key="failed.reason.crashed_converter",
+                        worker_name=row["worker_name"],
+                        attempt=row["attempts"],
+                        stale_after_seconds=JOB_STALE_SECONDS,
+                    )
                 else:
-                    await queries.requeue_job(conn, job_id)
+                    await queries.requeue_job(
+                        conn, job_id, attempt=row["attempts"],
+                        stale_after_seconds=JOB_STALE_SECONDS,
+                    )
             except Exception:
                 logger.exception("reaper: failed to sweep stale job %s", job_id)
 

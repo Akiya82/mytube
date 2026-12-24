@@ -54,10 +54,11 @@ import asyncpg
 
 from mytube_media import compat, remux
 from mytube_media.compat import ProbeError
-from mytube_media.runner import FfmpegFailed, run_ffmpeg_with_progress
+from mytube_media.runner import FfmpegFailed, FfmpegStage, run_ffmpeg_with_progress
 from mytube_media.share import ShareEscape, safe_join
 from orchestrator.config import get_settings
 from orchestrator.db import queries
+from orchestrator.error_reports import ErrorStage
 from orchestrator.media.add import required_free_bytes
 from orchestrator.storage import (
     abort_dangling_multipart,
@@ -548,6 +549,7 @@ async def process_add(pool: asyncpg.Pool, job: AddJob) -> None:
                     on_progress=on_progress,
                     should_cancel=_should_cancel,
                     timeout=REMUX_TIMEOUT_SECONDS,
+                    stage=FfmpegStage.REMUX,
                 )
                 if result.cancelled:
                     raise _JobCancelled()
@@ -701,10 +703,21 @@ async def process_add(pool: asyncpg.Pool, job: AddJob) -> None:
         await _cleanup_orphans(job.object_key, poster_key)
 
         reason_key = _reason_key_for(exc)
+        capture = exc.context if isinstance(exc, (FfmpegFailed, remux.RemuxError)) else None
 
         async def _mark_failed(conn) -> None:
             await queries.mark_edition_failed(conn, job.edition_id, reason_key)
             await queries.sync_title_status(conn, job.title_id, reason_key=reason_key)
+            await queries.record_job_failure(
+                conn,
+                job.job_id,
+                attempt=job.attempt,
+                reason_key=reason_key,
+                stage=ErrorStage.REMUX if capture is not None else ErrorStage.ADD,
+                edition_id=job.edition_id,
+                source_basename=job.source_rel_path,
+                ffmpeg=capture,
+            )
 
         await _finish_add(
             pool, job, outcome="failed", reason_key=reason_key, on_success=_mark_failed

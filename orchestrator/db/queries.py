@@ -4080,7 +4080,13 @@ async def due_for_requeue(
     )
 
 
-async def requeue_job(conn: asyncpg.Connection, job_id) -> None:
+async def requeue_job(
+    conn: asyncpg.Connection,
+    job_id,
+    *,
+    attempt: int | None = None,
+    stale_after_seconds: int | None = None,
+) -> None:
     """Return a stale job to the queue: worker name, heartbeat and
     progress cleared, `attempts` preserved -- the attempt count is the
     cap's own memory and must survive a requeue for the cap to mean
@@ -4092,28 +4098,59 @@ async def requeue_job(conn: asyncpg.Connection, job_id) -> None:
         SET status = 'queued', stage = 'queued', worker_name = NULL,
             heartbeat_at = NULL, progress_pct = NULL, eta_seconds = NULL,
             realtime_factor = NULL
-        WHERE id = $1
+        WHERE id = $1 AND status = 'running' AND NOT cancel_requested
+          AND ($2::integer IS NULL OR attempts = $2)
+          AND ($3::integer IS NULL OR heartbeat_at < now() - make_interval(secs => $3))
         """,
         job_id,
+        attempt,
+        stale_after_seconds,
     )
 
 
 async def fail_job_exhausted(
-    conn: asyncpg.Connection, job_id, *, reason_key: str
-) -> None:
-    """Mark a job failed because its attempt cap was reached -- not a
-    requeue, and `attempts` is left exactly where it was, since this is
-    the terminal outcome the cap exists to produce, not one more attempt.
-    """
+    conn: asyncpg.Connection,
+    job_id,
+    *,
+    reason_key: str,
+    worker_name: str,
+    attempt: int,
+    stale_after_seconds: int,
+) -> bool:
+    """Fail the same expired attempt, its catalog row and its report together."""
     _validate_failure_reason_key(reason_key)
-    await conn.execute(
-        """
-        UPDATE jobs SET status = 'failed', finished_at = now(), failure_reason = $2
-        WHERE id = $1
-        """,
-        job_id,
-        reason_key,
-    )
+    async with conn.transaction():
+        job = await conn.fetchrow(
+            """
+            UPDATE jobs SET status = 'failed', finished_at = now(), failure_reason = $2
+            WHERE id = $1 AND status = 'running' AND NOT cancel_requested
+              AND worker_name = $3 AND attempts = $4 AND attempts >= $5
+              AND heartbeat_at < now() - make_interval(secs => $6)
+            RETURNING title_id, edition_id, playlist_id
+            """,
+            job_id, reason_key, worker_name, attempt, JOB_MAX_ATTEMPTS, stale_after_seconds,
+        )
+        if job is None:
+            return False
+        report_reason = reason_key
+        if job["edition_id"] is not None and job["title_id"] is not None:
+            await mark_edition_failed(conn, job["edition_id"], reason_key)
+            await sync_title_status(conn, job["title_id"], reason_key=reason_key)
+        elif job["title_id"] is not None:
+            await mark_title_failed(conn, job["title_id"], reason_key)
+        elif job["playlist_id"] is not None:
+            report_reason = "playlist.refused.assembly"
+            await set_playlist_build_failed(conn, job["playlist_id"], report_reason, {})
+        await record_job_failure(
+            conn,
+            job_id,
+            attempt=attempt,
+            reason_key=report_reason,
+            stage=ErrorStage.LEASE_EXHAUSTION,
+            edition_id=job["edition_id"],
+            playlist_id=job["playlist_id"],
+        )
+    return True
 
 
 async def record_worker_seen(
