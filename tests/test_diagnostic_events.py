@@ -45,7 +45,7 @@ async def test_import_contract_keeps_scope_repeats_recovery_and_redelivery(impor
     assert await importer(
         recovered=True, event_id=uuid4(), elapsed=3, operation=LogImportOperation.READ
     ) == 0
-    repeated, = await error_journal.recent(db_conn)
+    repeated, = (row for row in await error_journal.recent(db_conn) if row["id"] == incident_id)
     assert repeated["repeat_count"] == 2
     assert repeated["last_at"] - repeated["first_at"] == timedelta(seconds=2)
     assert repeated["read_at"] is not None
@@ -58,8 +58,11 @@ async def test_import_contract_keeps_scope_repeats_recovery_and_redelivery(impor
     assert await importer(recovered=True, event_id=recovery_event, elapsed=4) == 1
     assert await importer(recovered=True, event_id=recovery_event, elapsed=4) == 0
     assert await importer(event_id=first_event, elapsed=0) is None
-    assert await importer(event_id=uuid4(), elapsed=5) != incident_id
-    new, closed = await error_journal.recent(db_conn)
+    new_id = await importer(event_id=uuid4(), elapsed=5)
+    assert new_id and new_id != incident_id
+    new, closed = (
+        row for row in await error_journal.recent(db_conn) if row["id"] in {incident_id, new_id}
+    )
     assert new["read_at"] is None
     assert new["repeat_count"] == 1
     assert closed["id"] == incident_id

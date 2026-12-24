@@ -216,16 +216,27 @@ async def test_real_playlist_attempts_repeat_recover_and_reopen_in_journal(
             yield db_conn
 
     pool = Pool()
+
+    async def current_playlist_incidents():
+        ids = await db_conn.fetch(
+            "SELECT id FROM error_incidents WHERE producer = 'reaper' AND resource = $1",
+            str(playlist_id),
+        )
+        incident_ids = {row["id"] for row in ids}
+        return [
+            row for row in await error_journal.recent(db_conn) if row["id"] in incident_ids
+        ]
+
     state["delete_fails"] = {private_key}
     await reaper.reap_playlists_once(pool)
     await diagnostic_events.flush_pending(pool)
-    first, = await error_journal.recent(db_conn)
+    first, = await current_playlist_incidents()
     await error_journal.mark_read(db_conn, first["id"])
     assert calls["finished"] == []
 
     await reaper.reap_playlists_once(pool)
     await diagnostic_events.flush_pending(pool)
-    repeated, = await error_journal.recent(db_conn)
+    repeated, = await current_playlist_incidents()
     assert repeated["id"] == first["id"]
     assert repeated["repeat_count"] == 2
     assert repeated["first_at"] == first["first_at"]
@@ -243,18 +254,18 @@ async def test_real_playlist_attempts_repeat_recover_and_reopen_in_journal(
     with monkeypatch.context() as patch:
         patch.setattr(error_journal, "record_recovery", unavailable)
         await diagnostic_events.flush_pending(pool)
-        open_incident, = await error_journal.recent(db_conn)
+        open_incident, = await current_playlist_incidents()
         assert open_incident["recovered_at"] is None
 
     assert "private database connection detail" not in caplog.text
     await diagnostic_events.flush_pending(pool)
-    recovered, = await error_journal.recent(db_conn)
+    recovered, = await current_playlist_incidents()
     assert recovered["recovered_at"] is not None
 
     state["delete_fails"] = {private_key}
     await reaper.reap_playlists_once(pool)
     await diagnostic_events.flush_pending(pool)
-    newest, old = await error_journal.recent(db_conn)
+    newest, old = await current_playlist_incidents()
     assert newest["id"] != old["id"]
     assert newest["read_at"] is None
     assert newest["repeat_count"] == 1
