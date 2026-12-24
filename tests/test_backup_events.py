@@ -157,6 +157,10 @@ async def backup_pool(app_pool):
         await conn.execute("DELETE FROM error_producer_events WHERE producer = 'backup'")
 
 
+async def _backup_incidents(conn):
+    return [row for row in await error_journal.recent(conn) if row["producer"] == "backup"]
+
+
 @pytest.mark.integration
 async def test_consumer_replays_committed_outcomes_and_keeps_recurrence(
     backup_pool, backup_fixture, monkeypatch
@@ -174,7 +178,7 @@ async def test_consumer_replays_committed_outcomes_and_keeps_recurrence(
             await backup_events.consume_backup_events(backup_pool, spool)
     [original_file] = list(spool.glob("*.json"))
     async with backup_pool.acquire() as conn:
-        [original] = await error_journal.recent(conn)
+        [original] = await _backup_incidents(conn)
         assert original["repeat_count"] == 1
         assert await error_journal.mark_read(conn, original["id"])
 
@@ -187,7 +191,7 @@ async def test_consumer_replays_committed_outcomes_and_keeps_recurrence(
     await backup_events.consume_backup_events(backup_pool, spool)
 
     async with backup_pool.acquire() as conn:
-        [new, recovered] = await error_journal.recent(conn)
+        [new, recovered] = await _backup_incidents(conn)
         assert recovered["id"] == original["id"]
         assert recovered["read_at"] is not None
         assert recovered["recovered_at"] >= recovered["last_at"]
@@ -225,7 +229,7 @@ async def test_consumer_leaves_spool_intact_on_failed_transaction(
 
     assert len(list(spool.glob("*.json"))) == 1
     async with backup_pool.acquire() as conn:
-        assert await error_journal.recent(conn) == []
+        assert await _backup_incidents(conn) == []
         assert await conn.fetchval(
             "SELECT count(*) FROM error_producer_events WHERE producer = 'backup'"
         ) == 0
