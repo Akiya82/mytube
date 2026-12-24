@@ -362,7 +362,8 @@ async def test_a_claim_from_an_unknown_protocol_version_is_refused(client):
     assert "protocol" in str(body).lower()
 
 
-async def test_a_protocol_mismatch_answer_names_both_versions(client):
+@pytest.mark.parametrize("protocol", [3, 999])
+async def test_a_protocol_mismatch_answer_names_both_versions(client, protocol):
     """The named exception the client raises on this answer needs both
     numbers to say, in one line, which is which -- naming only one would
     leave a converter reading its own log guessing what the service
@@ -371,13 +372,13 @@ async def test_a_protocol_mismatch_answer_names_both_versions(client):
     async with client:
         resp = await client.post(
             "/worker/claim",
-            json={"protocol": 999, "worker": "ml-server"},
+            json={"protocol": protocol, "worker": "ml-server"},
             headers={"Authorization": f"Bearer {WORKER_TOKEN}"},
         )
     body = resp.json()
     assert body["error"] == "protocol_mismatch"
     assert body["expected_protocol"] == WORKER_PROTOCOL_VERSION
-    assert body["got_protocol"] == 999
+    assert body["got_protocol"] == protocol
 
 
 async def test_a_client_driven_through_a_stubbed_transport_raises_the_named_mismatch(

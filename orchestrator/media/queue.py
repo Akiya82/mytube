@@ -407,6 +407,7 @@ async def process_add(pool: asyncpg.Pool, job: AddJob) -> None:
         await queries.mark_title_started(conn, job.title_id)
 
     poster_key: str | None = None
+    scratch_video_name = f"{job.edition_id}.mp4"
     cancel_state = {"requested": False}
 
     async def _heartbeat(*, stage: str, progress_pct: float | None = None) -> None:
@@ -452,7 +453,7 @@ async def process_add(pool: asyncpg.Pool, job: AddJob) -> None:
                 )
 
         work_dir = Path(settings.work_dir)
-        scratch_video = work_dir / f"{job.edition_id}.mp4"
+        scratch_video = work_dir / scratch_video_name
         scratch_poster = work_dir / f"{job.edition_id}.jpg"
 
         probe_json = await asyncio.to_thread(compat.probe, source)
@@ -716,6 +717,7 @@ async def process_add(pool: asyncpg.Pool, job: AddJob) -> None:
                 stage=ErrorStage.REMUX if capture is not None else ErrorStage.ADD,
                 edition_id=job.edition_id,
                 source_basename=job.source_rel_path,
+                destination_basename=scratch_video_name,
                 ffmpeg=capture,
             )
 

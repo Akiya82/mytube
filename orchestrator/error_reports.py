@@ -53,6 +53,7 @@ _SENSITIVE = re.compile(
 _SIGNED_FRAGMENT = re.compile(r"[?&][\w%.-]+=[^ \t]*")
 _ENCODED_BYTE = re.compile(r"%[a-f0-9]{2}", re.I)
 _OPAQUE = re.compile(r"[A-Za-z0-9_+=-]{32,}")
+_EDITION_OUTPUT = re.compile(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\.mp4")
 _MARKUP = re.compile(r"<[^>]*>")
 _BEGIN_SECRET = re.compile(r"-{2,}\s*BEGIN\b.*(?:KEY|TOKEN|SECRET|CERTIFICATE)", re.I)
 _END_SECRET = re.compile(r"-{2,}\s*END\b.*(?:KEY|TOKEN|SECRET|CERTIFICATE)", re.I)
@@ -389,7 +390,11 @@ def build_report(
     command = head = tail = ""
     omitted = False
     if ffmpeg is not None:
-        names = frozenset(filter(None, map(_safe_basename, (source_basename, destination_basename))))
+        destination = _safe_basename(destination_basename)
+        if destination_basename and _EDITION_OUTPUT.fullmatch(destination_basename):
+            # The caller supplies the known edition scratch filename.
+            destination = destination_basename
+        names = frozenset(filter(None, (_safe_basename(source_basename), destination)))
         command, command_cut = _crop(shlex.join(_sanitize_argv(ffmpeg.argv, names)), _ARGUMENT_BYTES)
         if ffmpeg.stderr_omitted:
             # An arbitrary byte edge can land inside a path or credential.

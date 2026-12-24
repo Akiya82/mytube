@@ -53,14 +53,14 @@ async def _running_conversion(conn, worker):
 @pytest.mark.integration
 @pytest.mark.parametrize(
     "lease_owner, label",
-    [("node-one.private.test", "gpu-1"), ("node-two.private.test", "gpu-2"), ("socket.private.test", None)],
+    [("worker-one", "gpu-1"), ("node-two.private.test", "gpu-2"), ("socket.private.test", None)],
 )
 async def test_worker_report_uses_the_accepted_lease_alias_and_sanitizes_its_capture(
     raw_conn, app_pool, monkeypatch, caplog, lease_owner, label
 ):
     monkeypatch.setenv(
         "MYTUBE_CONVERTER_REPORT_ALIASES",
-        '{"node-one.private.test":"gpu-1","node-two.private.test":"gpu-2"}',
+        '{"worker-one":"gpu-1","node-two.private.test":"gpu-2"}',
     )
     job, edition = await _running_conversion(raw_conn, lease_owner)
     auth = {"Authorization": f"Bearer {WORKER_TOKEN}"}
@@ -71,11 +71,15 @@ async def test_worker_report_uses_the_accepted_lease_alias_and_sanitizes_its_cap
         "reason_key": "failed.reason.gpu_out_of_memory",
         "detail": "legacy-secret-canary".ljust(4096, "x"),
     }
-    argv = ["ffmpeg", "-i", "/private/movies/Space Film.mkv", "-c:v", "h264_nvenc"]
+    argv = [
+        "ffmpeg", "-i", "/private/movies/Space Film.mkv",
+        "-c:v", "h264_nvenc", "-preset", lease_owner, "/scratch/output.mp4",
+    ]
     stderr = FfmpegStderrCapture()
     stderr.feed(
         b"Input #0 from '/private/movies/Space Film.mkv'\n"
         + b"\n" * 20_000
+        + f"Encoder host {lease_owner}\n".encode()
         + b"Authorization: Bearer wire-secret-canary\nEncoder out of memory\n"
     )
     capture = stderr.context(argv, FfmpegStage.CONVERSION)
@@ -116,6 +120,7 @@ async def test_worker_report_uses_the_accepted_lease_alias_and_sanitizes_its_cap
     text = report.render()
     assert "Space Film.mkv" in text
     assert "h264_nvenc" in text
+    assert "output.mp4" in report.command
     assert "Encoder out of memory" in text
     assert report.omitted
     for private in (lease_owner, "/private/", "legacy-secret-canary", "wire-secret-canary", "payload-spoof"):

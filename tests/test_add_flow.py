@@ -1481,7 +1481,7 @@ async def test_remux_failure_journals_ffmpeg_context(client, raw_conn, clips, mo
 
     row = await raw_conn.fetchrow(
         """
-        SELECT i.report FROM error_incidents i
+        SELECT i.report, j.edition_id FROM error_incidents i
         JOIN jobs j ON i.edition_id = j.edition_id
         JOIN titles t ON t.id = j.title_id
         WHERE t.name = 'Remux Report'
@@ -1491,6 +1491,7 @@ async def test_remux_failure_journals_ffmpeg_context(client, raw_conn, clips, mo
     assert report.stage.value == "remux"
     assert report.reason_key == "failed.reason.remux"
     assert clip["path"].name in report.command
+    assert f"{row['edition_id']}.mp4" in report.command
     assert "invalid_codec_for_test" in report.command
     assert str(clip["path"].parent) not in report.render()
 

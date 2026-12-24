@@ -20,6 +20,7 @@ dependency below.
 
 import asyncio
 import logging
+import re
 import secrets
 import uuid
 from typing import Annotated, Literal
@@ -236,9 +237,20 @@ class WorkerFailureContextBody(BaseModel):
             raise ValueError("FFmpeg context exceeds its byte budget")
         return self
 
-    def as_capture(self) -> FfmpegFailureContext:
+    def as_capture(self, *, lease_owner: str) -> FfmpegFailureContext:
+        argv = tuple(self.argv)
+        head, tail = self.stderr_head, self.stderr_tail
+        if lease_owner:
+            # A bare worker name in tool output need not look like a hostname.
+            identity = re.compile(rf"(?<![\w-]){re.escape(lease_owner)}(?![\w-])", re.I)
+            argv = tuple(identity.sub("[redacted]", arg) for arg in argv)
+            if not self.stderr_omitted:
+                # The head and tail are adjacent when nothing was dropped.
+                head, tail = head + tail, ""
+            head = identity.sub("[redacted]", head)
+            tail = identity.sub("[redacted]", tail)
         return FfmpegFailureContext(
-            self.stage, tuple(self.argv), self.stderr_head, self.stderr_tail,
+            self.stage, argv, head, tail,
             self.stderr_omitted, self.argv_omitted,
         )
 
@@ -617,7 +629,11 @@ async def failed_route(job_id: uuid.UUID, request: Request, body: FailedBody):
                         await queries.sync_title_status(
                             conn, job_row["title_id"], reason_key=body.reason_key
                         )
-                    capture = body.failure_context.as_capture() if body.failure_context else None
+                    capture = (
+                        body.failure_context.as_capture(lease_owner=lease_owner)
+                        if body.failure_context is not None
+                        else None
+                    )
                     await queries.record_job_failure(
                         conn,
                         job_id,
@@ -626,6 +642,7 @@ async def failed_route(job_id: uuid.UUID, request: Request, body: FailedBody):
                         stage=ErrorStage.CONVERSION if capture is not None else ErrorStage.WORKER,
                         edition_id=job_row["edition_id"],
                         source_basename=job_row["source_path"],
+                        destination_basename="output.mp4",
                         converter_alias=get_settings().converter_report_aliases.get(lease_owner),
                         ffmpeg=capture,
                     )

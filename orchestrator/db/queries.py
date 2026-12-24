@@ -4008,6 +4008,7 @@ async def record_job_failure(
     playlist_id: "uuid.UUID | None" = None,
     converter_alias: str | None = None,
     source_basename: str | None = None,
+    destination_basename: str | None = None,
     ffmpeg: "FfmpegFailureContext | None" = None,
 ) -> None:
     """Journal an accepted job failure inside its caller's transaction."""
@@ -4018,6 +4019,7 @@ async def record_job_failure(
         attempt=attempt,
         converter_alias=converter_alias,
         source_basename=source_basename,
+        destination_basename=destination_basename,
         ffmpeg=ffmpeg,
     )
     await error_journal.record_terminal(
