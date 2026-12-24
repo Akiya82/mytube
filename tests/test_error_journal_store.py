@@ -7,6 +7,7 @@ from urllib.parse import urlsplit, urlunsplit
 from uuid import uuid4
 
 import asyncpg
+import pytest
 from conftest import REPO_ROOT, SIGNING_SECRET, WORKER_TOKEN
 
 from orchestrator.db import error_journal, queries
@@ -245,13 +246,14 @@ def _migrate(url, action, revision):
     )
 
 
-async def test_0010_round_trip_leaves_legacy_jobs_intact(migrated_db_url):
+@pytest.mark.parametrize("old_revision", ["0008", "0009"])
+async def test_0010_round_trip_leaves_legacy_jobs_intact(migrated_db_url, old_revision):
     server = await asyncpg.connect(migrated_db_url)
     name = f"journal_test_{uuid4().hex}"
     url = urlunsplit(urlsplit(migrated_db_url)._replace(path=f"/{name}"))
     await server.execute(f'CREATE DATABASE "{name}"')
     try:
-        _migrate(url, "upgrade", "0009")
+        _migrate(url, "upgrade", old_revision)
         conn = await asyncpg.connect(url)
         try:
             playlist = await queries.create_playlist(
@@ -267,7 +269,11 @@ async def test_0010_round_trip_leaves_legacy_jobs_intact(migrated_db_url):
                 await conn.fetchval("SELECT count(*) FROM jobs WHERE status = 'failed'")
                 == 1
             )
-            _migrate(url, "downgrade", "0009")
+            _migrate(url, "downgrade", old_revision)
+            assert (
+                await conn.fetchval("SELECT version_num FROM alembic_version")
+                == old_revision
+            )
             assert await conn.fetchval("SELECT to_regclass('error_incidents')") is None
             assert (
                 await conn.fetchval("SELECT count(*) FROM jobs WHERE status = 'failed'")
