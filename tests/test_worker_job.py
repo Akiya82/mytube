@@ -519,7 +519,7 @@ def test_a_poster_extraction_failure_is_logged_and_the_conversion_still_succeeds
     add path already follows.
     """
 
-    def failing_run_ffmpeg(argv, *, timeout):
+    def failing_run_ffmpeg(argv, *, timeout, stage):
         raise RuntimeError("no frame could be extracted")
 
     with caplog.at_level(logging.ERROR):

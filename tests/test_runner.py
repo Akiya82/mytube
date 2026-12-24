@@ -245,9 +245,12 @@ async def test_a_failing_process_raises_a_typed_error_carrying_only_a_log_tail()
     """The mapping from an exception to a reason the operator reads
     happens above this module, as it already does for the remux path.
     """
-    from mytube_media.runner import FfmpegFailed, run_ffmpeg_with_progress
+    from mytube_media.runner import FfmpegFailed, FfmpegStage, run_ffmpeg_with_progress
 
-    program = "import sys\nsys.stderr.write('boom\\n' * 500)\nsys.exit(1)\n"
+    program = (
+        "import sys\nsys.stderr.buffer.write("
+        "('input header\\n' + '中' * 30_000 + '\\nlast error\\n').encode())\nsys.exit(1)\n"
+    )
     argv = [sys.executable, "-c", program]
 
     with pytest.raises(FfmpegFailed) as exc_info:
@@ -258,10 +261,19 @@ async def test_a_failing_process_raises_a_typed_error_carrying_only_a_log_tail()
                 on_progress=lambda *a: None,
                 should_cancel=lambda: False,
                 timeout=TIMEOUT_SECONDS,
+                stage=FfmpegStage.PLAYLIST_SEGMENT,
             ),
             timeout=TIMEOUT_SECONDS,
         )
 
     err = exc_info.value
-    assert len(err.stderr_tail) < 500 * 5
+    assert err.stderr_tail.endswith("last error")
+    assert "last error" not in str(err)
+    assert err.context.argv == tuple(argv)
+    assert err.context.stage is FfmpegStage.PLAYLIST_SEGMENT
+    assert err.context.stderr_omitted
+    assert err.context.stderr_head.startswith("input header\n")
+    assert err.context.stderr_tail.endswith("\nlast error\n")
+    assert len(err.context.stderr_head.encode()) <= 8192
+    assert len(err.context.stderr_tail.encode()) <= 8192
     assert not hasattr(err, "reason_key")

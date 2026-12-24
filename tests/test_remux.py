@@ -1,9 +1,6 @@
-"""ffmpeg argument construction (mytube_media.remux) -- no ffmpeg
-invoked anywhere in this file, only the produced argv lists inspected.
-"""
+"""FFmpeg argument construction and subprocess failure capture."""
 
-import subprocess
-from unittest.mock import MagicMock
+import sys
 
 import pytest
 
@@ -186,29 +183,34 @@ def test_no_shell_true_in_module():
     assert "shell=True" not in source
 
 
-def test_run_ffmpeg_raises_remux_error_on_nonzero_exit(monkeypatch):
-    fake_result = MagicMock(returncode=1, stderr=b"boom\nline two\n")
-    monkeypatch.setattr(subprocess, "run", lambda *a, **k: fake_result)
+def test_run_ffmpeg_captures_bounded_stderr_and_actual_arguments():
+    program = (
+        "import sys; sys.stderr.buffer.write("
+        "('input header\\n' + '中' * 30_000 + '\\nlast error\\n').encode()); sys.exit(1)"
+    )
+    argv = [sys.executable, "-c", program, "two words"]
+    with pytest.raises(RemuxError) as failed:
+        run_ffmpeg(argv, timeout=5)
 
-    with pytest.raises(RemuxError):
-        run_ffmpeg(["ffmpeg", "-i", "x"], timeout=5)
+    report = failed.value.context
+    assert report.argv == tuple(argv)
+    assert report.stderr_head.startswith("input header\n")
+    assert report.stderr_tail.endswith("\nlast error\n")
+    assert report.stderr_omitted
+    assert len(report.stderr_head.encode()) <= 8192
+    assert len(report.stderr_tail.encode()) <= 8192
+    assert "last error" not in str(failed.value)
 
 
-def test_run_ffmpeg_raises_remux_error_on_timeout(monkeypatch):
-    def _raise(*a, **k):
-        raise subprocess.TimeoutExpired(cmd="ffmpeg", timeout=5)
-
-    monkeypatch.setattr(subprocess, "run", _raise)
-
-    with pytest.raises(RemuxError):
-        run_ffmpeg(["ffmpeg", "-i", "x"], timeout=5)
+def test_run_ffmpeg_raises_remux_error_on_timeout():
+    argv = [sys.executable, "-c", "import time; time.sleep(20)"]
+    with pytest.raises(RemuxError, match="timed out") as failed:
+        run_ffmpeg(argv, timeout=0.1)
+    assert failed.value.context.argv == tuple(argv)
 
 
-def test_run_ffmpeg_succeeds_silently_on_zero_exit(monkeypatch):
-    fake_result = MagicMock(returncode=0, stderr=b"")
-    monkeypatch.setattr(subprocess, "run", lambda *a, **k: fake_result)
-
-    run_ffmpeg(["ffmpeg", "-i", "x"], timeout=5)  # must not raise
+def test_run_ffmpeg_succeeds_silently_on_zero_exit():
+    run_ffmpeg([sys.executable, "-c", "print('done')"], timeout=5)
 
 
 def test_explicit_copy_supports_the_selected_external_track():

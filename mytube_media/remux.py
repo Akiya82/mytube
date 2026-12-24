@@ -3,7 +3,7 @@
 The boundary this module keeps is "build the argument list" versus "run
 it" -- `build_remux_command`/`build_poster_command` are pure functions
 over strings, unit-testable with no ffmpeg present, and `run_ffmpeg` is
-the one place that actually calls `subprocess.run`. Never interpolate a
+responsible for starting the subprocess. Never interpolate a
 path into a string command: every argument is its own list element, so a
 source path containing a space, a quote or a semicolon still reaches
 ffmpeg as exactly one argument.
@@ -28,9 +28,11 @@ command is built.
 
 import subprocess
 from pathlib import Path
+from threading import Thread
 from time import monotonic
 
 from mytube_media.compat import AudioPlan, stored_audio_codec
+from mytube_media.runner import FfmpegFailureContext, FfmpegStage, FfmpegStderrCapture
 
 # Roughly 96 kbit/s per audio channel, floored so a mono/stereo
 # re-encode never drops below a sane minimum, capped so a source with an
@@ -54,11 +56,14 @@ POSTER_SEARCH_SECONDS = 8.0
 
 
 class RemuxError(Exception):
-    """ffmpeg exited non-zero or timed out. Carries the last few lines of
-    stderr -- enough for a log line, never surfaced to a user (the
-    interface renders a translation catalog key, same discipline as
-    `mytube_media.compat.ProbeError`).
-    """
+    """FFmpeg failed. Raw tool output is available to the report sanitizer."""
+
+    def __init__(
+        self, message: str, *, stderr_tail: str = "", context: FfmpegFailureContext | None = None
+    ):
+        self.stderr_tail = stderr_tail
+        self.context = context
+        super().__init__(message)
 
 
 def aac_bitrate_for(channels: int) -> int:
@@ -252,6 +257,7 @@ def extract_poster(
                     source, destination, at_seconds=position, skip_black=True
                 ),
                 timeout=timeout / 3,
+                stage=FfmpegStage.POSTER,
             )
         except RemuxError:
             continue
@@ -264,24 +270,41 @@ def extract_poster(
     run_ffmpeg(
         build_poster_command(source, destination, at_seconds=at_seconds),
         timeout=max(0.0, deadline - monotonic()),
+        stage=FfmpegStage.POSTER,
     )
 
 
-def run_ffmpeg(argv: list[str], *, timeout: float) -> None:
-    """Run `argv` with no shell -- the whole point of building an argument
-    list instead of a string is that this call never interpolates a path
-    into anything a shell could re-parse. Raises `RemuxError` carrying the
-    last few lines of stderr on a non-zero exit or a timeout; never lets a
-    raw `CalledProcessError`/`TimeoutExpired` escape this module.
-    """
-    try:
-        result = subprocess.run(argv, capture_output=True, timeout=timeout, check=False)
-    except subprocess.TimeoutExpired as exc:
-        raise RemuxError(
-            f"ffmpeg timed out after {timeout}s: {' '.join(argv)}"
-        ) from exc
+def run_ffmpeg(
+    argv: list[str], *, timeout: float, stage: FfmpegStage = FfmpegStage.REMUX
+) -> None:
+    """Run FFmpeg with bounded stderr capture and discard unused stdout."""
+    stderr = FfmpegStderrCapture()
+    timed_out = False
+    with subprocess.Popen(argv, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE) as process:
+        assert process.stderr is not None
+        pipe = process.stderr
 
-    if result.returncode != 0:
-        stderr_text = (result.stderr or b"").decode("utf-8", errors="replace")
-        tail = "\n".join(stderr_text.splitlines()[-10:])
-        raise RemuxError(f"ffmpeg exited {result.returncode}: {tail}")
+        def drain_stderr() -> None:
+            while chunk := pipe.read1(8192):
+                stderr.feed(chunk)
+
+        reader = Thread(target=drain_stderr)
+        reader.start()
+        try:
+            process.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+        finally:
+            if process.returncode is None:
+                process.kill()
+                process.wait()
+            reader.join()
+
+    if timed_out or process.returncode != 0:
+        message = (
+            f"ffmpeg timed out after {timeout}s" if timed_out
+            else f"ffmpeg exited {process.returncode}"
+        )
+        raise RemuxError(
+            message, stderr_tail=stderr.last_lines(10), context=stderr.context(argv, stage)
+        )

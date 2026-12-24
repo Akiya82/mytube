@@ -2,11 +2,9 @@
 without leaving a process holding the card.
 Stdlib only, matching the rest of this package's rule.
 
-Every earlier ffmpeg invocation in this project (`remux.run_ffmpeg`,
-`compat.probe`) was blocking and read both output streams internally via
-`subprocess.run(capture_output=True)`. This module is the first one that
-has to read progress *while* a long process runs, and that changes the
-rules: both output streams have to be drained concurrently, always. A
+The blocking FFmpeg helpers can wait for output without reporting
+progress. This runner reads progress while a long process runs, so
+both output streams have to be drained concurrently. A
 reader that drains one pipe and leaves the other unread stops the moment
 the operating system's own pipe buffer fills -- which a long conversion
 with a chatty subtitle renderer reliably reaches -- and the symptom is a
@@ -23,7 +21,9 @@ whatever claims the next job.
 """
 
 import asyncio
+import codecs
 from dataclasses import dataclass
+from enum import StrEnum
 
 # How long a polite `terminate()` gets before `kill()` follows. Named
 # once and reused by `_terminate_then_kill` (the sequence this module
@@ -41,18 +41,76 @@ _CANCEL_POLL_INTERVAL_SECONDS = 0.5
 # log line, never the whole stream (a chatty failure must not
 # turn a bounded log tail into an unbounded one).
 _STDERR_TAIL_LINES = 20
+_STDERR_EDGE_BYTES = 8 * 1024
+_ARGV_BYTES = 16 * 1024
+
+
+class FfmpegStage(StrEnum):
+    CONVERSION = "conversion"
+    REMUX = "remux"
+    POSTER = "poster"
+    PLAYLIST_SEGMENT = "playlist_segment"
+
+
+@dataclass(frozen=True, repr=False)
+class FfmpegFailureContext:
+    """Raw subprocess data for the error report sanitizer."""
+
+    stage: FfmpegStage
+    argv: tuple[str, ...]
+    stderr_head: str
+    stderr_tail: str
+    stderr_omitted: bool
+    argv_omitted: bool
+
+
+class FfmpegStderrCapture:
+    """Retain the first and last bounded byte segments of a stream."""
+
+    def __init__(self) -> None:
+        self._head = bytearray()
+        self._tail = bytearray()
+        self._omitted = False
+
+    def feed(self, chunk: bytes) -> None:
+        head_size = max(0, _STDERR_EDGE_BYTES - len(self._head))
+        self._head.extend(chunk[:head_size])
+        self._tail.extend(chunk[head_size:])
+        if len(self._tail) > _STDERR_EDGE_BYTES:
+            del self._tail[:-_STDERR_EDGE_BYTES]
+            self._omitted = True
+
+    def context(self, argv: list[str], stage: FfmpegStage) -> FfmpegFailureContext:
+        bounded_argv = []
+        remaining = _ARGV_BYTES
+        for arg in argv:
+            remaining -= len(arg.encode("utf-8", errors="surrogateescape")) + 1
+            if remaining < 0:
+                break
+            bounded_argv.append(arg)
+        decoder = codecs.getincrementaldecoder("utf-8")(errors="ignore")
+        head = decoder.decode(self._head, final=self._omitted)
+        pending, _ = decoder.getstate()
+        tail_bytes = pending + self._tail
+        tail = tail_bytes[-_STDERR_EDGE_BYTES:].decode("utf-8", errors="ignore")
+        return FfmpegFailureContext(
+            stage, tuple(bounded_argv), head, tail,
+            self._omitted or len(tail_bytes) > _STDERR_EDGE_BYTES,
+            len(bounded_argv) != len(argv),
+        )
+
+    def last_lines(self, limit: int) -> str:
+        data = self._tail if self._omitted else self._head + self._tail
+        return "\n".join(data.decode("utf-8", errors="replace").splitlines()[-limit:])
 
 
 class FfmpegFailed(Exception):
-    """The process exited non-zero. Carries only a bounded tail of
-    stderr -- no catalog key here, mapping this to a sentence an operator
-    reads happens above this module, exactly as it already does for the
-    copy-only path (`remux.RemuxError`).
-    """
+    """The process failed, with bounded stderr for classification and reports."""
 
-    def __init__(self, stderr_tail: str):
+    def __init__(self, stderr_tail: str, *, context: FfmpegFailureContext | None = None):
         self.stderr_tail = stderr_tail
-        super().__init__(stderr_tail)
+        self.context = context
+        super().__init__("FFmpeg conversion failed")
 
 
 @dataclass
@@ -165,10 +223,11 @@ async def run_ffmpeg_with_progress(
     on_progress,
     should_cancel,
     timeout: float,
+    stage: FfmpegStage = FfmpegStage.CONVERSION,
 ) -> RunResult:
     """Start `argv` with no shell, both output streams as pipes, and read
     them concurrently: one reader parsing progress, one reader keeping a
-    bounded tail of stderr and nothing more. Never a single-stream read
+    bounded head and tail of stderr. Never a single-stream read
     loop -- see the module docstring for why.
 
     `on_progress(progress, percent)` is awaited on every emitted block;
@@ -189,7 +248,7 @@ async def run_ffmpeg_with_progress(
     )
 
     parser = ProgressParser()
-    stderr_tail: list[str] = []
+    stderr = FfmpegStderrCapture()
     cancelled = False
 
     async def read_stdout() -> None:
@@ -211,11 +270,10 @@ async def run_ffmpeg_with_progress(
     async def read_stderr() -> None:
         assert process.stderr is not None
         while True:
-            raw = await process.stderr.readline()
+            raw = await process.stderr.read(_STDERR_EDGE_BYTES)
             if not raw:
                 return
-            stderr_tail.append(raw.decode("utf-8", errors="replace").rstrip("\n"))
-            del stderr_tail[:-_STDERR_TAIL_LINES]
+            stderr.feed(raw)
 
     async def watch_cancel() -> None:
         nonlocal cancelled
@@ -235,12 +293,19 @@ async def run_ffmpeg_with_progress(
         # A genuinely wedged process: the converter must not occupy the
         # slot forever waiting on it.
         await _terminate_then_kill(process)
-        raise FfmpegFailed("\n".join(stderr_tail)) from None
+        raise FfmpegFailed(
+            stderr.last_lines(_STDERR_TAIL_LINES), context=stderr.context(argv, stage)
+        ) from None
+    except BaseException:
+        await _terminate_then_kill(process)
+        raise
 
     returncode = await process.wait()
 
     if cancelled:
         return RunResult(cancelled=True, returncode=returncode)
     if returncode != 0:
-        raise FfmpegFailed("\n".join(stderr_tail))
+        raise FfmpegFailed(
+            stderr.last_lines(_STDERR_TAIL_LINES), context=stderr.context(argv, stage)
+        )
     return RunResult(cancelled=False, returncode=returncode)
