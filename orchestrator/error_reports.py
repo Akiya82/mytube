@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import StrEnum
 from typing import TYPE_CHECKING
+from urllib.parse import unquote
 
 if TYPE_CHECKING:
     from mytube_media.runner import FfmpegFailureContext
@@ -31,20 +32,24 @@ _PATH = re.compile(
 )
 _NETWORK = re.compile(
     r"(?ix)(?<![\w.:-])(?:"
+    r"\[?(?:[a-f0-9]{0,4}:){2,}"
+    r"(?:(?:\d{1,3}\.){3}\d{1,3}|[a-f0-9]{0,4})(?:%[\w.-]+)?"
+    r"(?:\](?::\d+)?)?|"
     r"(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?|"
-    r"(?:[a-f0-9]{0,4}:){2,}[a-f0-9]{0,4}(?:%[\w.-]+)?|"
-    r"[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z][a-z0-9-]{1,62}"
+    r"[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z][a-z0-9-]{1,62}\.?(?::\d+)?"
     r")(?![\w.:-])"
 )
+_USERINFO = re.compile(r"[^\s'\x22<>:@]+:[^\s'\x22<>@]+@[^\s'\x22<>]+")
 _SENSITIVE = re.compile(
     r"(?ix)(?:\b(?:bearer|basic|authorization|cookie|set-cookie|"
-    r"credential(?:s)?|password|passwd|secret|signature|api[-_ ]?key|"
-    r"(?:secret[-_ ]?)?(?:access|private|session|secret)[-_ ]?(?:key|token)|auth[-_ ]?token|"
+    r"credential(?:s)?|password(?:[-_ ]?file)?|passwd|secret|signature|api[-_ ]?key|"
+    r"(?:secret[-_ ]?)?(?:access|private|session|secret)[-_ ]?(?:key(?:[-_ ]?id)?|token)|auth[-_ ]?token|"
     r"mytube[-_a-z0-9]*(?:key|secret|token)|x-amz[-_a-z0-9]*|"
     r"aws[-_a-z0-9]*(?:key|secret|token))\b|\b(?:token|sig)\s*[:=]|"
     r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b)"
 )
 _SIGNED_FRAGMENT = re.compile(r"[?&][\w%.-]+=[^ \t]*")
+_ENCODED_BYTE = re.compile(r"%[a-f0-9]{2}", re.I)
 _OPAQUE = re.compile(r"[A-Za-z0-9_+=-]{32,}")
 _MARKUP = re.compile(r"<[^>]*>")
 _BEGIN_SECRET = re.compile(r"-{2,}\s*BEGIN\b.*(?:KEY|TOKEN|SECRET|CERTIFICATE)", re.I)
@@ -201,6 +206,7 @@ def _sanitize_line(line: str, names: frozenset[str]) -> str:
     for number, name in enumerate(sorted(names, key=lambda item: (-len(item), item))):
         line = line.replace(name, f"\x00{number}\x00")
     line = _URL.sub(_REDACTED, line)
+    line = _USERINFO.sub(_REDACTED, line)
     line = _PATH.sub(_REDACTED, line)
     line = _NETWORK.sub(_REDACTED, line)
     line = _SIGNED_FRAGMENT.sub(_REDACTED, line)
@@ -218,6 +224,15 @@ def _sanitize_stderr(value: str, names: frozenset[str]) -> str:
     drop_continuation = False
     drop_next_value = False
     for line in lines:
+        # Encoded path segments and URLs have the same disclosure impact
+        # as their literal forms. Keep each encoded input line a single
+        # unit so an escaped newline cannot hide a credential continuation.
+        for _ in range(2):
+            if not _ENCODED_BYTE.search(line):
+                break
+            line = _clean_controls(unquote(line)).replace("\n", " ")
+        if _ENCODED_BYTE.search(line):
+            line = _REDACTED
         if _BEGIN_SECRET.search(line):
             in_secret = not bool(_END_SECRET.search(line))
             output.append(_REDACTED)
@@ -382,11 +397,11 @@ def build_report(
             tail, tail_cut = _crop(_sanitize_stderr(raw_tail, names), _STDERR_EDGE_BYTES, tail=True)
         else:
             output = _sanitize_stderr(ffmpeg.stderr_head + ffmpeg.stderr_tail, names)
-            head, head_cut = _crop(output, _STDERR_EDGE_BYTES)
-            tail, tail_cut = _crop(output, _STDERR_EDGE_BYTES, tail=True) if head_cut else ("", False)
-            if head_cut and len(output.encode("utf-8")) <= 2 * _STDERR_EDGE_BYTES:
-                tail = output[len(head):]
-                head_cut = tail_cut = False
+            if len(output.encode("utf-8")) <= 2 * _STDERR_EDGE_BYTES:
+                head, head_cut, tail_cut = output, False, False
+            else:
+                head, head_cut = _crop(output, _STDERR_EDGE_BYTES)
+                tail, tail_cut = _crop(output, _STDERR_EDGE_BYTES, tail=True)
         omitted = ffmpeg.argv_omitted or ffmpeg.stderr_omitted or command_cut or head_cut or tail_cut
     return SafeErrorReport(
         reason_key=_reason_key(reason_key), stage=ErrorStage(stage),

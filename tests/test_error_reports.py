@@ -78,6 +78,9 @@ def test_report_filters_paths_authorities_tokens_and_multiline_keys_before_persi
             "Open rel/RELATIVE_CANARY/file.mkv\n"
             "404 https://storage.dev/object?X-Amz-Signature=SIGNED_CANARY\n"
             "visitor 192.0.2.11 and [2001:db8::11] via test.internal\n"
+            "visitor [::ffff:192.0.2.111]:443 via storage.example:9000 and closed.example.\n"
+            "unexpected user:AUTH_USERINFO_CANARY@storage.example\n"
+            "relative source %252Fshare%252FENCODED_PATH_CANARY.mkv\n"
             "Authorization: Basic AUTH_LINE_CANARY\n"
             "  continued AUTH_CONTINUATION_CANARY\n"
             "-----BEGIN PRIVATE KEY-----\nPRIVATE_BODY_CANARY\n"
@@ -85,6 +88,7 @@ def test_report_filters_paths_authorities_tokens_and_multiline_keys_before_persi
         stderr_tail=(
             "-----END PRIVATE KEY-----\n"
             "secret_access_key = STORAGE_KEY_CANARY\n"
+            "password_file=PASSWORD_FILE_CANARY\n"
             "final error <script>\u202edetails\x00"
         ),
     )
@@ -95,7 +99,8 @@ def test_report_filters_paths_authorities_tokens_and_multiline_keys_before_persi
     stored = json.dumps(report.to_payload(), ensure_ascii=False)
     assert "CANARY" not in stored
     for token in ("192.0.2.11", "2001:db8::11", "storage.dev", "test.internal",
-                  "worker.internal", "<script>", "\u202e", "\\u0000"):
+                  "storage.example", "closed.example", "worker.internal",
+                  "<script>", "\u202e", "\\u0000"):
         assert token not in stored
     assert "final error" in report.render()
     assert report.converter_alias is None
