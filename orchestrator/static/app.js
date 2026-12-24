@@ -282,8 +282,9 @@ async function pollLibraryRow(row) {
   state.inFlight = true;
 
   try {
+    if (row.querySelector("[data-retry-dialog][open]")) return;
     const res = await fetch(row.dataset.rowUrl);
-    if (!current()) return;
+    if (!current() || row.querySelector("[data-retry-dialog][open]")) return;
     if (res.redirected) {
       const target = new URL(res.url, window.location.href);
       if (target.origin === window.location.origin && ["/login", "/setup"].includes(target.pathname)) {
@@ -294,7 +295,7 @@ async function pollLibraryRow(row) {
       throw new Error("Unexpected Library redirect");
     }
     const html = await res.text();
-    if (!current()) return;
+    if (!current() || row.querySelector("[data-retry-dialog][open]")) return;
     if (res.status === 404 && !html.trim()) {
       libraryPolls.delete(id);
       row.remove();
@@ -307,10 +308,13 @@ async function pollLibraryRow(row) {
     const focusKey = _syncEpisodeState(row, fresh);
     syncReportState(row, fresh);
     applyRetryIntents(fresh);
+    const result = fresh.querySelector("[data-retry-result]");
+    if (result) result.textContent = row.querySelector("[data-retry-result]")?.textContent || "";
     row.replaceWith(fresh);
     _restoreFocus(fresh, focusKey);
     state.row = fresh;
     state.failures = 0;
+    state.awaitingRefresh = false;
     if (fresh.dataset.rowStatus === "pending_delete") tickCountdown(fresh);
   } catch (error) {
     if (!current()) return;
@@ -322,13 +326,160 @@ async function pollLibraryRow(row) {
   } finally {
     state.inFlight = false;
     if (libraryPolls.get(id) === state) {
-      if (state.row.isConnected && state.row.dataset.rowStatus === "preparing") scheduleLibraryPoll(state);
+      if (state.row.isConnected && (state.awaitingRefresh || state.row.dataset.rowStatus === "preparing")) {
+        scheduleLibraryPoll(state);
+      }
       else libraryPolls.delete(id);
     }
   }
 }
 
 document.querySelectorAll("[data-library-row-id][data-row-url]").forEach(watchLibraryRow);
+
+const retryOpeners = new WeakMap();
+const completedRetryDialogs = new WeakSet();
+const retryChecks = (form) => Array.from(form.querySelectorAll("[data-retry-episode]"));
+
+function updateEpisodeRetrySelection(form) {
+  const checks = retryChecks(form);
+  const count = checks.filter((check) => check.checked).length;
+  const busy = form.getAttribute("aria-busy") === "true";
+  const toggle = form.querySelector("[data-retry-all]");
+  const status = form.querySelector("[data-retry-count]");
+  const submit = form.querySelector("[data-retry-submit]");
+  checks.forEach((check) => { check.disabled = busy; });
+  if (toggle && status && submit) {
+    toggle.hidden = false;
+    toggle.textContent = count === checks.length ? toggle.dataset.clearLabel : toggle.dataset.selectLabel;
+    toggle.disabled = busy;
+    status.textContent = status.dataset.countLabel.replace("{count}", count);
+    submit.disabled = busy || count === 0;
+  }
+}
+
+function toggleEpisodeRetrySelection(form) {
+  const checks = retryChecks(form);
+  const select = checks.some((check) => !check.checked);
+  checks.forEach((check) => { check.checked = select; });
+  updateEpisodeRetrySelection(form);
+}
+
+function focusEpisodeRetryForm(form, episodeId) {
+  const checks = retryChecks(form);
+  const control = checks.find((check) => check.dataset.retryEpisode === episodeId) ||
+    checks.find((check) => check.checked) || checks[0] ||
+    form.querySelector("[data-retry-stale]") || form.querySelector("[data-retry-close]");
+  control?.focus({ preventScroll: true });
+}
+
+function replaceStaleRetryForm(form, html, episodeId) {
+  const template = document.createElement("template");
+  template.innerHTML = html.trim();
+  const fresh = template.content.firstElementChild;
+  if (template.content.children.length !== 1 || fresh.localName !== "form" ||
+      fresh.dataset.retryForm !== form.dataset.retryForm ||
+      fresh.getAttribute("action") !== form.getAttribute("action")) return false;
+  form.replaceWith(fresh);
+  updateEpisodeRetrySelection(fresh);
+  focusEpisodeRetryForm(fresh, episodeId);
+  return true;
+}
+
+function showEpisodeRetryResult(row, message) {
+  const id = row.dataset.libraryRowId;
+  if (!row.isConnected) {
+    row = Array.from(document.querySelectorAll("[data-library-row-id]"))
+      .find((fresh) => fresh.dataset.libraryRowId === id);
+    if (!row) return;
+  }
+  const result = row.querySelector("[data-retry-result]");
+  if (result) {
+    result.textContent = message;
+    result.focus({ preventScroll: true });
+  }
+  const previous = libraryPolls.get(id);
+  if (previous) clearTimeout(previous.timer);
+  libraryPolls.set(id, { row, timer: null, inFlight: false, failures: 0, awaitingRefresh: true });
+  void pollLibraryRow(row);
+}
+
+async function submitEpisodeRetry(form, dialog) {
+  if (form.getAttribute("aria-busy") === "true") return;
+  const checks = retryChecks(form).filter((check) => check.checked);
+  if (!checks.length) return;
+  const row = dialog.closest("[data-library-row-id]");
+  const activeEpisode = document.activeElement?.dataset.retryEpisode;
+  const body = new URLSearchParams(new FormData(form));
+  form.setAttribute("aria-busy", "true");
+  updateEpisodeRetrySelection(form);
+  try {
+    const response = await fetch(form.getAttribute("action"), {
+      method: "POST", headers: { "X-MyTube-Retry": "fragment" }, body,
+    });
+    if (response.redirected) {
+      const location = new URL(response.url, window.location.href);
+      if (location.origin === window.location.origin && ["/login", "/setup"].includes(location.pathname)) {
+        return window.location.reload();
+      }
+      throw new Error("Unexpected retry redirect");
+    }
+    if (response.status === 409 && response.headers.get("content-type")?.startsWith("text/html") &&
+        replaceStaleRetryForm(form, await response.text(), activeEpisode)) return;
+    if (!response.ok) throw new Error("Retry was not confirmed");
+    const result = await response.json();
+    if (result.queued !== checks.length || typeof result.message !== "string") {
+      throw new Error("Unexpected retry response");
+    }
+    for (const check of checks) rememberLibraryRetry(row, `episode-${check.dataset.retryEpisode}`);
+    if (dialog.open) {
+      completedRetryDialogs.add(dialog);
+      dialog.close();
+    }
+    showEpisodeRetryResult(row, result.message);
+  } catch (error) {
+    const feedback = form.querySelector("[data-retry-feedback]");
+    if (feedback) feedback.textContent = feedback.dataset.failedLabel;
+  } finally {
+    form.setAttribute("aria-busy", "false");
+    if (form.isConnected) updateEpisodeRetrySelection(form);
+  }
+}
+
+document.addEventListener("click", (event) => {
+  const open = event.target.closest("[data-retry-open]");
+  if (open) {
+    const dialog = document.getElementById(open.getAttribute("aria-controls"));
+    if (typeof dialog?.showModal !== "function") return;
+    event.preventDefault();
+    const form = dialog.querySelector("[data-retry-form]");
+    if (dialog.open || form.getAttribute("aria-busy") === "true") return;
+    retryOpeners.set(dialog, open);
+    retryChecks(form).forEach((check) => { check.checked = false; });
+    updateEpisodeRetrySelection(form);
+    dialog.showModal();
+    focusEpisodeRetryForm(form);
+    return;
+  }
+  const toggle = event.target.closest("[data-retry-all]");
+  if (toggle && !toggle.disabled) toggleEpisodeRetrySelection(toggle.form);
+  const close = event.target.closest("[data-retry-close]");
+  if (close) close.closest("[data-retry-dialog]").close();
+});
+
+document.addEventListener("close", (event) => {
+  const opener = retryOpeners.get(event.target);
+  retryOpeners.delete(event.target);
+  if (!completedRetryDialogs.delete(event.target) && opener?.isConnected) {
+    opener.focus({ preventScroll: true });
+  }
+}, true);
+
+document.addEventListener("change", (event) => {
+  if (event.target.matches("[data-retry-episode]")) updateEpisodeRetrySelection(event.target.form);
+});
+
+document.querySelectorAll("[data-retry-form]").forEach(updateEpisodeRetrySelection);
+document.querySelectorAll("[data-retry-focus]").forEach((result) => result.focus({ preventScroll: true }));
 
 // Delete/undo/purge confirmation: a native confirm() dialog, the
 // deliberately minimal mechanism -- keyboard- and screen-reader-operable
@@ -346,6 +497,12 @@ document.querySelectorAll("[data-library-row-id][data-row-url]").forEach(watchLi
 document.addEventListener("submit", (event) => {
   const message = event.target.getAttribute("data-confirm");
   if (message && !confirm(message)) return event.preventDefault();
+  const dialog = event.target.closest("[data-retry-dialog]");
+  if (!event.defaultPrevented && dialog && event.target.hasAttribute("data-retry-form")) {
+    event.preventDefault();
+    void submitEpisodeRetry(event.target, dialog);
+    return;
+  }
   if (!event.defaultPrevented && event.target.dataset.errorRetry) {
     rememberLibraryRetry(
       event.target.closest("[data-library-row-id]"), event.target.dataset.errorRetry

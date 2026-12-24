@@ -635,6 +635,7 @@ button.site-nav__link {
 }
 
 .library-row__refresh-warning:empty,
+.library-row__retry-result:empty,
 .error-report__feedback:empty {
   position: absolute;
   width: 1px;
@@ -696,8 +697,67 @@ button.site-nav__link {
   font-size: var(--text-label-size);
 }
 
+.retry-episodes-dialog {
+  box-sizing: border-box;
+  width: min(34rem, calc(100% - 2 * var(--space-md)));
+  max-height: calc(100dvh - 2 * var(--space-md));
+  padding: var(--space-md);
+  overflow: auto;
+  border: 1px solid var(--surface-secondary-border);
+  border-radius: 4px;
+  background: var(--surface-secondary);
+  color: var(--text-primary);
+}
+
+.retry-episodes-dialog::backdrop {
+  background: rgb(0 0 0 / 55%);
+}
+
+.retry-episodes-dialog h2 {
+  margin: 0;
+  font-size: var(--text-heading-size);
+}
+
+.retry-episodes-form__toolbar,
+.retry-episodes-form__actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-xs);
+  margin-block: var(--space-sm);
+}
+
+.retry-episodes-form__toolbar [hidden] {
+  display: none;
+}
+
+.retry-episodes-form__choices {
+  min-width: 0;
+  max-height: min(18rem, 42dvh);
+  overflow: auto;
+  padding: var(--space-xs);
+  border: 1px solid var(--surface-secondary-border);
+}
+
+.retry-episodes-form__choice {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  min-height: 44px;
+  padding-inline: var(--space-xs);
+}
+
+.retry-episodes-form__notice {
+  color: var(--status-failed-text);
+}
+
+.retry-episodes-form__notice:empty {
+  margin: 0;
+}
+
 .library-row__actions {
   flex-shrink: 0;
+  max-width: 100%;
   /* Right-aligned on a line of its own too, once the row has wrapped. */
   margin-left: auto;
   display: flex;
