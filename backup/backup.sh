@@ -49,8 +49,10 @@ dump_once() {
   # itself is deliberately not excluded: a real-cost password hash is
   # exactly what a backup is for, and a restore that left nobody able to
   # sign in would be the worse outcome.
+  # Apply the caller's umask to the finished dump as a shell redirection
+  # would, while keeping the mktemp staging file private.
   if pg_dump --clean --if-exists --exclude-table-data=public.sessions "$MYTUBE_DATABASE_URL" 2>/dev/null \
-      | gzip > "$pending" && mv -- "$pending" "$out"; then
+      | gzip > "$pending" && chmod =rw "$pending" && mv -- "$pending" "$out"; then
     echo "backup: ok -- $out ($(wc -c < "$out") bytes)"
   else
     rm -f -- "$pending"
@@ -68,15 +70,16 @@ dump_once() {
 publish_outcome() (
   local outcome="$1" reason="$2" occurred_at event_id
   [[ -n "$EVENT_DIR" ]] || return 0
+  export LC_ALL=C
   umask 007
   mkdir -p -- "$EVENT_DIR" || return 1
-  exec 9>>"$EVENT_DIR/.producer.lock" || return 1
-  timeout 5 flock -x 9 || return 1
   if [[ -n "$EVENT_GID" ]]; then
     [[ "$EVENT_GID" =~ ^[0-9]+$ ]] || return 1
     chgrp "$EVENT_GID" "$EVENT_DIR" || return 1
     chmod 2770 "$EVENT_DIR" || return 1
   fi
+  exec 9>>"$EVENT_DIR/.producer.lock" || return 1
+  timeout 5 flock -x 9 || return 1
 
   shopt -s nullglob
   local events=("$EVENT_DIR"/*.json)

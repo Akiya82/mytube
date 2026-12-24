@@ -32,6 +32,7 @@ from fastapi.responses import PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from orchestrator import auth
+from orchestrator.backup_events import run_backup_event_consumer
 from orchestrator.config import get_settings
 from orchestrator.db import create_pool, queries
 from orchestrator.media.playlist_queue import run_playlist_consumer
@@ -135,9 +136,13 @@ async def lifespan(app: FastAPI):
         )
     )
     reaper_task = asyncio.create_task(run_reaper(app.state.db_pool))
+    backup_event_task = asyncio.create_task(run_backup_event_consumer(app.state.db_pool))
     try:
         yield
     finally:
+        backup_event_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await backup_event_task
         add_worker_task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await add_worker_task
