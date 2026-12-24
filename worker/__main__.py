@@ -420,6 +420,16 @@ async def _process_job(
             video_stream.get("sample_aspect_ratio") if video_stream else None
         )
 
+        # Native H.264 decoding can attach Stereo 3D twice when both the
+        # container and frame-packing SEI signal it (FFmpeg issue #24530).
+        # CUVID avoids the duplicate before filtergraph setup. The selected
+        # output layout still comes from the job.
+        input_video_decoder = (
+            "h264_cuvid"
+            if source_codec == "h264" and verdict.stereo_layout_source == "tag"
+            else None
+        )
+
         plan = TranscodePlan(
             width=out_width,
             height=out_height,
@@ -440,6 +450,7 @@ async def _process_job(
             ),
             stereo_layout=stereo_layout,
             fps=verdict.fps,
+            input_video_decoder=input_video_decoder,
         )
 
         # Resolved to a scratch-local file for both text kinds -- the

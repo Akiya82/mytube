@@ -121,6 +121,7 @@ class TranscodePlan:
     reencode_audio: bool
     stereo_layout: str
     fps: float | None = None
+    input_video_decoder: str | None = None
 
 
 @dataclass(frozen=True)
@@ -439,6 +440,8 @@ def build_transcode_command(
     cmd = ["ffmpeg", "-y"]
     if plan.hwaccel:
         cmd += ["-hwaccel", plan.hwaccel]
+    if plan.input_video_decoder:
+        cmd += ["-c:v:0", plan.input_video_decoder]
     cmd += ["-i", str(source)]
     if external_audio:
         cmd += ["-i", str(external_audio)]

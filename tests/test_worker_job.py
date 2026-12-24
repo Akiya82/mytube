@@ -893,6 +893,40 @@ def test_a_60_fps_source_is_encoded_at_the_level_that_holds_it(monkeypatch, tmp_
     assert client.failed_calls == []
 
 
+@pytest.mark.parametrize(
+    "codec, stereo_tag, expected_decoder",
+    [
+        ("h264", "left_right", "h264_cuvid"),
+        ("h264", None, None),
+        ("hevc", "left_right", None),
+    ],
+)
+def test_stereo_metadata_selects_the_cuvid_decoder_only_for_h264(
+    monkeypatch, tmp_path, codec, stereo_tag, expected_decoder
+):
+    source = _probe_json()
+    video = next(
+        stream for stream in source["streams"] if stream["codec_type"] == "video"
+    )
+    video.update(codec_name=codec, width=3840, height=1080)
+    if stereo_tag:
+        video["tags"] = {"stereo_mode": stereo_tag}
+
+    command, _ = _run_one_job(
+        monkeypatch,
+        tmp_path,
+        _job(stereo_layout="sbs_full", subtitle_kind="none"),
+        source,
+    )
+
+    input_options = command[: command.index("-i")]
+    assert input_options[input_options.index("-hwaccel") + 1] == "cuda"
+    if expected_decoder:
+        assert input_options[input_options.index("-c:v:0") + 1] == expected_decoder
+    else:
+        assert "-c:v:0" not in input_options
+
+
 def test_explicit_multichannel_aac_rejects_a_noncanonical_result(monkeypatch, tmp_path):
     source = _probe_json()
     next(
