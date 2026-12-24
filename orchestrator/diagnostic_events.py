@@ -29,6 +29,12 @@ class Operation(StrEnum):
     DELETE_SUPERSEDED_ARTIFACT = "delete_superseded_artifact"
 
 
+class LogImportOperation(StrEnum):
+    READ = "read"
+    PARSE = "parse"
+    PERSIST = "persist"
+
+
 @dataclass(frozen=True)
 class _Outcome:
     operation: Operation
@@ -98,3 +104,47 @@ async def flush_pending(pool: asyncpg.Pool) -> None:
                 await error_journal.prune(conn)
     except Exception:
         logger.warning("Background diagnostics could not be written this cycle")
+
+
+def _import_scope(
+    source_id: UUID, operation: LogImportOperation, event_id: UUID
+) -> dict[str, str | UUID]:
+    if not isinstance(source_id, UUID) or not isinstance(event_id, UUID):
+        raise TypeError("Log import source and outcome require stable UUIDs")
+    return {
+        "producer": ErrorStage.LOG_IMPORT.value,
+        "operation": LogImportOperation(operation).value,
+        "resource": str(source_id),
+        "event_id": event_id,
+    }
+
+
+async def record_log_import_failure(
+    conn: asyncpg.Connection,
+    *,
+    source_id: UUID,
+    operation: LogImportOperation,
+    event_id: UUID,
+    occurred_at: datetime,
+) -> UUID | None:
+    """Record a definitive failed import attempt. Reuse its ID on redelivery."""
+    scope = _import_scope(source_id, operation, event_id)
+    report = build_report(
+        reason_key="diagnostic.log_import", stage=ErrorStage.LOG_IMPORT, occurred_at=occurred_at
+    )
+    return await error_journal.record_failure(conn, report=report, **scope)
+
+
+async def record_log_import_recovery(
+    conn: asyncpg.Connection,
+    *,
+    source_id: UUID,
+    operation: LogImportOperation,
+    event_id: UUID,
+    occurred_at: datetime,
+) -> int:
+    """Close the incident after successful completion of the same operation."""
+    scope = _import_scope(source_id, operation, event_id)
+    if occurred_at.tzinfo is None or occurred_at.utcoffset() is None:
+        raise ValueError("Log import outcome time must be timezone aware")
+    return await error_journal.record_recovery(conn, occurred_at=occurred_at, **scope)
