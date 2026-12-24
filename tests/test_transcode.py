@@ -102,6 +102,31 @@ def test_a_1080p_output_gets_the_lowest_level_that_holds_its_frame_rate(fps, lev
     assert cmd[cmd.index("-level") + 1] == level
 
 
+@pytest.mark.parametrize(
+    "layout, width, height, fps, level",
+    [
+        ("sbs_full", 3840, 1080, 24000 / 1001, "5.0"),
+        ("sbs_full", 3840, 1080, 60, "5.1"),
+        ("ou_full", 1920, 2160, 24, "5.0"),
+        ("sbs_half", 1920, 1080, 24, "4.1"),
+    ],
+)
+def test_stereo_output_level_accounts_for_both_packed_eyes(
+    layout, width, height, fps, level
+):
+    from mytube_media.transcode import build_transcode_command
+
+    cmd = build_transcode_command(
+        "/share/clip.mkv",
+        "/work/out.mp4",
+        plan=_plan(stereo_layout=layout, width=width, height=height, fps=fps),
+        subtitle=_subtitle(),
+    )
+
+    assert cmd[cmd.index("-level") + 1] == level
+    assert cmd[cmd.index("-vf") + 1] == f"scale={width}:{height}"
+
+
 def test_the_transcode_argv_ends_the_output_with_faststart():
     from mytube_media.transcode import build_transcode_command
 

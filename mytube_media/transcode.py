@@ -69,11 +69,15 @@ FULL_FRAME_LAYOUTS = frozenset({"sbs_full", "ou_full"})
 
 MAX_OUTPUT_WIDTH = 1920
 
-# H.264 levels by their macroblocks-per-second ceiling. 4.1 holds 1080p up to
-# 30 fps, 4.2 up to 60; NVENC refuses to open at a level the stream exceeds
-# rather than raising it. Nothing sits above 4.2 yet, so 1080p past 64 fps and
-# full-frame stereo still fail in the encoder.
-H264_LEVELS = (("4.1", 245_760), ("4.2", 522_240))
+# H.264 Annex A limits: level, macroblocks per frame, macroblocks per second.
+# Full-frame stereo can exceed the frame size limit even at cinema frame rates.
+H264_LEVELS = (
+    ("4.1", 8_192, 245_760),
+    ("4.2", 8_704, 522_240),
+    ("5.0", 22_080, 589_824),
+    ("5.1", 36_864, 983_040),
+    ("5.2", 36_864, 2_073_600),
+)
 
 # --- decode side --------------------------------------------------
 
@@ -189,11 +193,18 @@ def output_dimensions(width: int, height: int, stereo_layout: str) -> tuple[int,
 
 
 def level_for(width: int, height: int, fps: float | None) -> str:
-    macroblocks_per_second = math.ceil(width / 16) * math.ceil(height / 16) * (fps or 0)
-    for level, ceiling in H264_LEVELS:
-        if macroblocks_per_second <= ceiling:
+    width_mbs = math.ceil(width / 16)
+    height_mbs = math.ceil(height / 16)
+    frame_mbs = width_mbs * height_mbs
+    mb_rate = frame_mbs * (fps or 0)
+    for level, max_frame_mbs, max_mb_rate in H264_LEVELS:
+        if (
+            frame_mbs <= max_frame_mbs
+            and mb_rate <= max_mb_rate
+            and max(width_mbs, height_mbs) ** 2 <= 8 * max_frame_mbs
+        ):
             return level
-    return H264_LEVELS[-1][0]
+    return "auto"
 
 
 def bitrate_for_output(
@@ -449,7 +460,8 @@ def build_transcode_command(
 
     # Without these stated explicitly, the encoder happily carries a ten-bit
     # stream out of an anime rip and the player shows black.
-    level = level_for(plan.width, plan.height, plan.fps)
+    width, height = output_dimensions(plan.width, plan.height, plan.stereo_layout)
+    level = level_for(width, height, plan.fps)
     cmd += ["-pix_fmt", "yuv420p", "-profile:v", "high", "-level", level]
     cmd += ["-g", str(plan.gop), "-keyint_min", str(plan.gop)]
     if plan.gop < NVENC_MIN_GOP_WITH_B_FRAMES:

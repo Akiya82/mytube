@@ -1163,21 +1163,43 @@ async def test_cost_line_shows_size(web_client, monkeypatch):
     assert "KB" in resp.text or "MB" in resp.text or "B" in resp.text
 
 
-async def test_not_enough_space_banner_when_disk_usage_is_low(web_client, monkeypatch):
+@pytest.mark.parametrize(
+    ("lang", "space_line", "worker_hint"),
+    [
+        (
+            "en",
+            "Required: 16.4 MB. Free: 8.0 MB.",
+            "The conversion worker checks free space on its own scratch disk",
+        ),
+        (
+            "ru",
+            "Требуется 16.4 MB. Свободно 8.0 MB.",
+            "Воркер конвертации проверяет место на своём временном диске",
+        ),
+    ],
+)
+async def test_not_enough_space_banner_when_disk_usage_is_low(
+    web_client, monkeypatch, lang, space_line, worker_hint
+):
     monkeypatch.setattr(routes_share, "probe", _probe_returning("compatible.json"))
 
     class _Usage:
-        free = 0
+        free = 8 * 1024**2
 
     monkeypatch.setattr(routes_share.shutil, "disk_usage", lambda path: _Usage())
 
     async with web_client:
+        web_client.cookies.set("mytube_lang", lang)
         resp = await web_client.get("/add/a-video.mp4")
 
-    assert "Not enough free space" in resp.text
-    assert "scratch disk" in resp.text
-    submit_tag = resp.text.split('type="submit"')[1].split(">")[0]
-    assert "disabled" in submit_tag
+    assert space_line in resp.text
+    assert worker_hint in resp.text
+    add_tag = resp.text.split('name="add"')[1].split(">")[0]
+    convert_tag = resp.text.split('name="convert"')[1].split(">")[0]
+    assert "disabled" in add_tag
+    assert "disabled" not in convert_tag
+    assert "btn--secondary" in add_tag
+    assert "btn--primary" in convert_tag
 
 
 async def test_convert_only_source_shows_neither_as_is_estimate_nor_space_banner(
@@ -1200,7 +1222,11 @@ async def test_convert_only_source_shows_neither_as_is_estimate_nor_space_banner
 
     assert 'name="add"' not in resp.text
     assert " about " not in resp.text  # the as-is estimate's own fragment
-    assert "Not enough free space" not in resp.text
+    assert "Not enough space to add this file as is." not in resp.text
+    assert "Required:" not in resp.text
+    assert (
+        "The conversion worker checks free space on its own scratch disk" in resp.text
+    )
     convert_tag = resp.text.split('name="convert"')[1].split(">")[0]
     assert "disabled" not in convert_tag
 

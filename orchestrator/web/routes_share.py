@@ -553,12 +553,15 @@ async def _render_add_form(
             probe_json, selected_audio.index, moov_first=moov_first
         )
     )
-    free_bytes = await asyncio.to_thread(
-        lambda: shutil.disk_usage(settings.work_dir).free
-    )
-    not_enough_space = free_bytes < required_free_bytes(
-        size_bytes, already_correct=already_correct
-    )
+    add_required_bytes = add_free_bytes = 0
+    if verdict is not None and verdict.eligible:
+        add_required_bytes = required_free_bytes(
+            size_bytes, already_correct=already_correct
+        )
+        add_free_bytes = await asyncio.to_thread(
+            lambda: shutil.disk_usage(settings.work_dir).free
+        )
+    not_enough_space = add_free_bytes < add_required_bytes
 
     estimate_seconds = 0.0
     if settings.add_estimate_mb_per_second > 0:
@@ -643,6 +646,8 @@ async def _render_add_form(
         reuse_confirmed=reuse_confirmed,
         size_bytes=size_bytes,
         estimate_seconds=estimate_seconds,
+        add_required_bytes=add_required_bytes,
+        add_free_bytes=add_free_bytes,
         not_enough_space=not_enough_space,
         convert_estimate_seconds=convert_estimate_value,
         subtitle_tracks_external=subtitle_tracks_external,

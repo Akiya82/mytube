@@ -25,15 +25,16 @@ WORKER_TOKEN = "test-worker-token-do-not-use-in-prod"
 
 @functools.lru_cache(maxsize=1)
 def _docker_daemon_reachable() -> bool:
-    """Probed once per session and cached -- a probe per test would add a
-    subprocess call to every one of them. `docker info` is used rather
-    than a bare `docker ps` because it fails fast and unambiguously when
-    no daemon is listening, without needing an image pulled first.
-    """
+    """Query the server version once per session to check daemon access."""
     try:
-        subprocess.run(["docker", "info"], capture_output=True, timeout=5, check=True)
+        subprocess.run(
+            ["docker", "version", "--format", "{{.Server.Version}}"],
+            capture_output=True,
+            timeout=15,
+            check=True,
+        )
         return True
-    except Exception:
+    except (OSError, subprocess.SubprocessError):
         return False
 
 
