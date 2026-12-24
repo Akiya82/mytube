@@ -1181,6 +1181,35 @@ button.site-nav__link {
   margin-top: var(--space-xs);
 }
 
+.move-number-conflict {
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs);
+  height: 1.75rem;
+  min-width: 0;
+}
+
+.move-number-conflict[data-resolved] {
+  visibility: hidden;
+}
+
+.move-number-conflict__message {
+  overflow: hidden;
+  color: var(--status-failed-text);
+  font-size: 0.8rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.btn.btn--move-number {
+  flex-shrink: 0;
+  min-height: 24px;
+  padding: 0 var(--space-xs);
+  font-size: 0.8rem;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
 /* Accessible-but-invisible label text (the missing-thumbnail placeholder's
    "No preview available", read by a screen reader, seen by no one). */
 .visually-hidden {

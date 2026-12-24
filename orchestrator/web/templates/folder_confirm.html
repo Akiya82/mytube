@@ -6,6 +6,7 @@
 {% block heading %}{{ t("folder.edition.heading") if edition_mode else t("folder.heading") }}{% endblock %}
 
 {% block content %}
+<script src="/static/move-conflict.js" defer></script>
 <nav class="breadcrumb" aria-label="breadcrumb">
   {% for crumb in breadcrumb %}
     {% if not loop.last %}
@@ -104,6 +105,8 @@
     {% endif %}
   {% else %}
     <input type="hidden" name="target_title_id" value="{{ title_match.title_id }}">
+    {% if alternate_title_name %}<input type="hidden" name="name" value="{{ alternate_title_name }}">{% endif %}
+    {% if alternate_title_slug %}<input type="hidden" name="slug" value="{{ alternate_title_slug }}">{% endif %}
     <p class="audio-note">{{ t(season_provenance_key) }}</p>
   {% endif %}
   {% endif %}

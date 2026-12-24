@@ -1322,7 +1322,7 @@ async def test_refusal_when_a_ticked_rows_number_is_already_taken_in_existing_mo
         resp = await web_client.post("/add-folder/Horimiya", data=form)
     assert resp.status_code == 200
     assert "Fix the highlighted rows before saving" in resp.text
-    assert "Episode 1 already exists in this title." in resp.text
+    assert "Episode 1 is already taken." in resp.text
     assert db_stub.attach_episodes_to_title_calls == []
 
 

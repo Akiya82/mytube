@@ -9,6 +9,8 @@
    delegated preview handler reads through `closest()` before falling
    back to the shared panel's own attribute -- see that file's own
    comment on `_previewPathFor`. -#}
+{% from "partials/move_number_conflict.html" import number_conflict %}
+{% set number_field = "folder-episode-number-" ~ index %}
 <div
   class="folder-file-row{% if file.highlighted %} folder-file-row--highlighted{% endif %}"
   data-preview-path="{{ file.rel_path }}"
@@ -37,9 +39,13 @@
     class="form-field__input form-field__input--narrow"
     type="text"
     inputmode="numeric"
+    id="{{ number_field }}"
     name="episode_number_{{ index }}"
-    value="{{ file.number if file.number is not none else '' }}"
+    aria-label="{{ t('folder.file.number') }}"
+    value="{{ file.number_value if file.number_value is defined else (file.number if file.number is not none else '') }}"
     {% if edition_mode %}readonly aria-readonly="true"{% endif %}
+    {% if file.number_taken %}aria-invalid="true" aria-describedby="{{ number_field }}-conflict"{% endif %}
+    {% if file.focus_number %}autofocus{% endif %}
   >
   <div class="folder-file-row__meta">
     <span class="folder-file-row__name">{{ file.name }}</span>
@@ -56,7 +62,7 @@
       <p class="audio-note">{{ t("folder.file.number_duplicate").format(n=file.number) }}</p>
     {% endif %}
     {% if file.number_taken %}
-      <p class="audio-note">{{ t("library.renumber.taken").format(n=file.number) }}</p>
+      {{ number_conflict(t, number_field, file.number, file.suggested_number) }}
     {% endif %}
 
     {% if file.already_here %}

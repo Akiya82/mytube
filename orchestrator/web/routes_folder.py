@@ -1353,6 +1353,10 @@ def _render_refused_folder_screen(
 
     ticked_numbers = Counter(r["number"] for r in resolved_rows if r["ticked"])
     occupied = taken_numbers | (ticked_numbers.keys() - {None})
+    first_conflict = next(
+        (r["index"] for r in resolved_rows if r["ticked"] and r["number"] in taken_numbers),
+        None,
+    )
 
     rows = []
     for original, resolved in zip(built["rows"], resolved_rows):
@@ -1377,6 +1381,7 @@ def _render_refused_folder_screen(
         row["number_taken"] = not row["already_here"] and row["number"] in taken_numbers
         if row["number_taken"] and resolved["ticked"]:
             row["suggested_number"] = nearest_free_episode_number(row["number"], occupied)
+            row["focus_number"] = resolved["index"] == first_conflict
         row["selected_audio_fallback_index"] = resolved.get(
             "selected_audio_fallback_index"
         )
@@ -1409,6 +1414,8 @@ def _render_refused_folder_screen(
         rows=rows,
         mode=mode,
         title_name=submitted_name or built["title_name"],
+        alternate_title_name=submitted_name,
+        alternate_title_slug=submitted_slug,
         slug_plan=type(built["slug_plan"])(
             candidate=built["slug_plan"].candidate,
             chosen=submitted_slug or built["slug_plan"].chosen,
@@ -2100,8 +2107,8 @@ async def folder_confirm_submit_route(request: Request, path: str):
                 built=built,
                 resolved_rows=resolved_rows,
                 mode=mode,
-                submitted_name=submitted_name,
-                submitted_slug=submitted_slug,
+                submitted_name=form.get("name", ""),
+                submitted_slug=form.get("slug", ""),
                 audio_choice_index=audio_choice_index,
                 subtitle_choice_index=subtitle_choice_index,
                 stereo_layout=stereo_layout,

@@ -3581,7 +3581,7 @@ async def test_move_taken_number_refuses_inline_and_keeps_the_title_selected(
     )
 
     assert resp.status_code == 200
-    assert "already exists in this title" in resp.text
+    assert "Episode 1 is already taken." in resp.text
     assert f'value="{target_title_id}"' in resp.text or "checked" in resp.text
 
 

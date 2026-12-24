@@ -150,6 +150,8 @@
   "library.move.mode.existing": "Существующий тайтл",
   "library.move.mode.new": "Новый тайтл",
   "library.move.no_match": "Подходящих тайтлов нет.",
+  "library.move.number_taken": "Номер эпизода {number} уже занят.",
+  "library.move.select_number": "Выбрать номер {number}",
   "library.rename.cta": "Подтвердить переименование",
   "library.rename.heading": "Переименовать тайтл",
   "library.rename.old_still_works": "Старый адрес по-прежнему работает.",

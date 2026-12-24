@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% from "partials/icons.html" import warning %}
+{% from "partials/move_number_conflict.html" import number_conflict %}
 {#
   Move a standalone one-episode title into a series, or merge two
   standalone titles into one, with no folder involved -- the single-row
@@ -40,20 +41,12 @@
   <a class="btn btn--secondary" href="/library">{{ t("nav.library") }}</a>
   <a class="btn btn--ghost" href="/check/{{ new_slug }}/{{ new_number }}">{{ t("library.cta.check") }}</a>
 {% else %}
+  <script src="/static/move-conflict.js" defer></script>
   {% if slug_plan is not none and slug_plan.is_tombstone %}
     <div class="banner banner--warning" role="alert">
       {{ warning(cls="banner__icon") }}
       <div class="banner__text">
         <p class="banner__body">{{ t("add.tombstone_warning") }}</p>
-      </div>
-    </div>
-  {% endif %}
-
-  {% if error_key %}
-    <div class="banner banner--error" role="alert">
-      {{ warning(cls="banner__icon") }}
-      <div class="banner__text">
-        <p class="banner__body">{{ t(error_key).format(n=number_value) }}</p>
       </div>
     </div>
   {% endif %}
@@ -84,7 +77,7 @@
         id="move-filter"
         name="filter"
         value="{{ filter_value }}"
-        autofocus
+        {% if conflict_number is none %}autofocus{% endif %}
       >
     </div>
 
@@ -128,7 +121,11 @@
         id="move-number"
         name="number"
         value="{{ number_value }}"
+        {% if conflict_number is not none %}
+        autofocus aria-invalid="true" aria-describedby="move-number-conflict"
+        {% endif %}
       >
+      {{ number_conflict(t, "move-number", conflict_number, suggested_number) }}
     </div>
 
     <button type="submit" formmethod="get" class="btn btn--secondary">{{ t("library.move.filter") }}</button>

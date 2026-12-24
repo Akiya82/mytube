@@ -1,0 +1,11 @@
+{% macro number_conflict(t, field_id, occupied, suggestion=none) -%}
+<div class="move-number-conflict" data-move-conflict="{{ field_id }}">
+  {% if occupied is not none %}
+    {% set message = t("library.move.number_taken").format(number=occupied) %}
+    <span class="move-number-conflict__message" id="{{ field_id }}-conflict" title="{{ message }}">{{ message }}</span>
+    {% if suggestion is defined and suggestion is not none %}
+      <button type="button" class="btn btn--secondary btn--move-number" data-select-number="{{ suggestion }}">{{ t("library.move.select_number").format(number=suggestion) }}</button>
+    {% endif %}
+  {% endif %}
+</div>
+{%- endmacro %}

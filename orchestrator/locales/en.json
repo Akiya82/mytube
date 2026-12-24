@@ -150,6 +150,8 @@
   "library.move.mode.existing": "Existing title",
   "library.move.mode.new": "New title",
   "library.move.no_match": "No matching titles.",
+  "library.move.number_taken": "Episode {number} is already taken.",
+  "library.move.select_number": "Select number {number}",
   "library.rename.cta": "Confirm rename",
   "library.rename.heading": "Rename this title",
   "library.rename.old_still_works": "The old address keeps working.",
